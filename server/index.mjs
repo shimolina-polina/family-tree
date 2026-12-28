@@ -38,6 +38,8 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 const YANDEX_CLIENT_ID = process.env.YANDEX_CLIENT_ID || '';
 const YANDEX_CLIENT_SECRET = process.env.YANDEX_CLIENT_SECRET || '';
 const YANDEX_ENABLED = Boolean(YANDEX_CLIENT_ID && YANDEX_CLIENT_SECRET);
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const ASSISTANT_USER = { id: 'ai-assistant', displayName: 'AI-помощник' };
 const SESSION_COOKIE = 'korni_session';
 
 const USER_COLORS = ['#2F5648', '#B9785C', '#6C879B', '#B58E4B', '#9A6D78', '#6E8B74', '#4E7A72', '#B0784F'];
@@ -415,6 +417,21 @@ function getAuthUserOrThrow(req) {
   return user;
 }
 
+function requireAdmin(req) {
+  if (!ADMIN_TOKEN) {
+    throw new HttpError(403, 'Админ-доступ не настроен: задайте ADMIN_TOKEN на сервере');
+  }
+  const header = String(req.headers.authorization || '');
+  const token = header.toLowerCase().startsWith('bearer ')
+    ? header.slice(7).trim()
+    : String(req.headers['x-admin-token'] || '');
+  const actual = Buffer.from(token);
+  const expected = Buffer.from(ADMIN_TOKEN);
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+    throw new HttpError(401, 'Неверный админ-токен');
+  }
+}
+
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString('hex');
 }
@@ -536,9 +553,67 @@ async function handleApi(req, res, url) {
       }
     });
 
+  // /api/admin/* — token-protected access for the AI assistant / maintenance.
+  if (segments[1] === 'admin') {
+    requireAdmin(req);
+
+    // GET /api/admin/rooms
+    if (method === 'GET' && segments.length === 3 && segments[2] === 'rooms') {
+      const rooms = Object.values(db.rooms)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((room) => {
+          const owner = db.users[room.ownerId];
+          return {
+            id: room.id,
+            name: room.name,
+            ownerId: room.ownerId,
+            ownerName: owner ? owner.displayName : '',
+            memberCount: room.memberIds.length,
+            peopleCount: Array.isArray(room.tree.people) ? room.tree.people.length : 0,
+            version: room.version,
+            updatedAt: room.updatedAt,
+            updatedByName: room.updatedByName || '',
+          };
+        });
+      sendJson(res, 200, { rooms });
+      return;
+    }
+
+    if (segments[2] === 'rooms' && segments[3]) {
+      const roomId = segments[3];
+      const room = db.rooms[roomId];
+      if (!room) throw new HttpError(404, 'Комната не найдена');
+      const sub = segments[4];
+
+      // GET /api/admin/rooms/:roomId
+      if (method === 'GET' && !sub) {
+        sendJson(res, 200, { room: roomForClient(room) });
+        return;
+      }
+
+      // PUT /api/admin/rooms/:roomId/tree
+      if (method === 'PUT' && sub === 'tree' && segments.length === 5) {
+        const body = await readJson(req);
+        const nextTree = sanitizeTree(body.tree);
+        const action =
+          typeof body.action === 'string' && body.action.trim()
+            ? body.action.trim().slice(0, 200)
+            : 'Изменение от AI-помощника';
+        recordRoomVersion(room, nextTree, ASSISTANT_USER, action);
+        saveDb();
+        broadcastRoom(room, null);
+        const lastEntry = room.history[room.history.length - 1] || null;
+        sendJson(res, 200, { room: roomForClient(room), historyEntry: lastEntry });
+        return;
+      }
+    }
+
+    throw new HttpError(404, 'Метод админ-API не найден');
+  }
+
   // /api/health
   if (method === 'GET' && pathname === '/api/health') {
-    sendJson(res, 200, { ok: true, yandexEnabled: YANDEX_ENABLED });
+    sendJson(res, 200, { ok: true, yandexEnabled: YANDEX_ENABLED, adminEnabled: Boolean(ADMIN_TOKEN) });
     return;
   }
 
