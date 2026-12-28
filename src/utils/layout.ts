@@ -200,6 +200,91 @@ function rootDistances(tree: FamilyTreeData): Map<string, number> {
 
 const MAX_NODE_X_OFFSET = 4000;
 
+// Optimized unit orders depend only on the tree snapshot and layout variant, not on drag offsets.
+const orderingCache = new WeakMap<FamilyTreeData, Map<number, Map<number, string[]>>>();
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function slotCenterFraction(unit: InternalUnit, memberId: string): number {
+  const index = unit.memberIds.indexOf(memberId);
+  if (index < 0) return 0.5;
+  const width = unit.width || 1;
+  return (index * (CARD_W + COUPLE_GAP) + CARD_W / 2) / width;
+}
+
+interface OrderLink {
+  parentUnitId: string;
+  childUnitId: string;
+  parentGen: number;
+  childGen: number;
+  parentFraction: number;
+  childFraction: number;
+}
+
+interface OrderCost {
+  crossings: number;
+  span: number;
+}
+
+function isBetterCost(a: OrderCost, b: OrderCost): boolean {
+  if (a.crossings !== b.crossings) return a.crossings < b.crossings;
+  return a.span < b.span - 1e-6;
+}
+
+function cloneOrderMap(orders: Map<number, string[]>): Map<number, string[]> {
+  const copy = new Map<number, string[]>();
+  orders.forEach((row, gen) => copy.set(gen, [...row]));
+  return copy;
+}
+
+function isotonicRegression(values: number[], weights: number[]): number[] {
+  interface Block {
+    sumWeight: number;
+    sumWeighted: number;
+    mean: number;
+    start: number;
+    end: number;
+  }
+  const blocks: Block[] = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const w = Math.max(weights[i] || 0, 1e-6);
+    blocks.push({
+      sumWeight: w,
+      sumWeighted: w * values[i],
+      mean: values[i],
+      start: i,
+      end: i,
+    });
+    while (blocks.length > 1) {
+      const last = blocks[blocks.length - 1];
+      const prev = blocks[blocks.length - 2];
+      if (prev.mean <= last.mean + 1e-9) break;
+      const merged: Block = {
+        sumWeight: prev.sumWeight + last.sumWeight,
+        sumWeighted: prev.sumWeighted + last.sumWeighted,
+        mean: 0,
+        start: prev.start,
+        end: last.end,
+      };
+      merged.mean = merged.sumWeighted / merged.sumWeight;
+      blocks.splice(blocks.length - 2, 2, merged);
+    }
+  }
+  const result = new Array<number>(values.length).fill(0);
+  blocks.forEach((block) => {
+    for (let i = block.start; i <= block.end; i += 1) result[i] = block.mean;
+  });
+  return result;
+}
+
 /**
  * Manual horizontal offset for a card relative to the automatic layout.
  * `overrides` (used for live drag preview) take precedence over saved offsets.
@@ -441,93 +526,322 @@ export function computeTreeLayout(
     });
   });
 
-  // Initial order per generation.
-  unitsInGen.forEach((list) => {
-    list.sort((a, b) => {
-      if (a.distanceToRoot !== b.distanceToRoot) return a.distanceToRoot - b.distanceToRoot;
-      return reverseTies ? b.memberIds[0].localeCompare(a.memberIds[0]) : a.memberIds[0].localeCompare(b.memberIds[0]);
+  // ---------- Crossing-minimizing ordering ----------
+
+  // Links represent family anchors -> exact child slots. Using slot fractions inside units
+  // makes couples orient correctly (maternal parents above the wife, paternal above the husband).
+  const linkGroups = new Map<string, OrderLink[]>();
+  const addOrderLink = (link: OrderLink) => {
+    const key = `${link.parentGen}->${link.childGen}`;
+    const list = linkGroups.get(key);
+    if (list) list.push(link);
+    else linkGroups.set(key, [link]);
+  };
+  tree.people.forEach((child) => {
+    const parentIds = child.parents.filter((pid) => byId.has(pid)).slice().sort();
+    if (!parentIds.length) return;
+    const childUnitId = unitOfPerson.get(child.id);
+    const childUnit = childUnitId ? unitById.get(childUnitId) : undefined;
+    if (!childUnit) return;
+    const parentUnits = parentIds.map((pid) => {
+      const unitId = unitOfPerson.get(pid);
+      return unitId ? unitById.get(unitId) : undefined;
     });
-    list.forEach((u, idx) => {
-      u.order = idx;
+    const firstParentUnit = parentUnits[0];
+    if (!firstParentUnit || parentUnits.some((u) => !u || u.gen !== firstParentUnit.gen)) return;
+    const parentGen = firstParentUnit.gen;
+    if (childUnit.gen <= parentGen) return;
+    const parentFraction =
+      parentIds.reduce((sum, pid) => sum + slotCenterFraction(firstParentUnit, pid), 0) / parentIds.length;
+    addOrderLink({
+      parentUnitId: firstParentUnit.id,
+      childUnitId: childUnit.id,
+      parentGen,
+      childGen: childUnit.gen,
+      parentFraction,
+      childFraction: slotCenterFraction(childUnit, child.id),
     });
   });
+  const linkGroupList = Array.from(linkGroups.values());
 
-  const sortRow = (gen: number, key: 'parents' | 'children') => {
-    const current = [...(unitsInGen.get(gen) || [])].sort((a, b) => a.order - b.order);
+  const initialComparator = (a: InternalUnit, b: InternalUnit) => {
+    if (a.distanceToRoot !== b.distanceToRoot) return a.distanceToRoot - b.distanceToRoot;
+    return reverseTies ? b.memberIds[0].localeCompare(a.memberIds[0]) : a.memberIds[0].localeCompare(b.memberIds[0]);
+  };
+  const baseOrder = new Map<number, string[]>();
+  gens.forEach((gen) => {
+    const list = [...(unitsInGen.get(gen) || [])].sort(initialComparator);
+    baseOrder.set(gen, list.map((u) => u.id));
+  });
 
-    // "parents" aligns a row with the row above; "children" aligns it with the row below.
-    const neighborGen = key === 'parents' ? gen - 1 : gen + 1;
-    const neighbor = [...(unitsInGen.get(neighborGen) || [])].sort((a, b) => a.order - b.order);
-    const neighborIndex = new Map(neighbor.map((u, i) => [u.id, i]));
-
-    const decorated = current.map((u, currentIdx) => {
-      const values: number[] = [];
-
-      if (key === 'parents') {
-        u.parentUnitIds.forEach((id) => {
-          const idx = neighborIndex.get(id);
-          if (idx !== undefined) values.push(idx);
-        });
-      } else {
-        // Anchor each co-parent unit to the exact partner slot inside the child unit,
-        // so one spouse's parents end up above that spouse, not above the couple as a whole.
-        u.memberIds.forEach((pid) => {
-          getChildren(tree.people, pid).forEach((child) => {
-            const childUnitId = unitOfPerson.get(child.id);
-            if (!childUnitId || childUnitId === u.id) return;
-            const childUnit = unitById.get(childUnitId);
-            const idx = neighborIndex.get(childUnitId);
-            if (!childUnit || idx === undefined) return;
-            const slot = childUnit.memberIds.indexOf(child.id);
-            if (slot < 0) return;
-            values.push(idx + (slot + 0.5) / childUnit.memberIds.length);
-          });
-        });
-      }
-
-      const desired = values.length ? values.reduce((a, b) => a + b, 0) / values.length : currentIdx;
-      return { u, desired, currentIdx };
+  const buildIndexMaps = (orders: Map<number, string[]>): Map<number, Map<string, number>> => {
+    const indexMaps = new Map<number, Map<string, number>>();
+    orders.forEach((row, gen) => {
+      const map = new Map<string, number>();
+      row.forEach((id, idx) => map.set(id, idx));
+      indexMaps.set(gen, map);
     });
-
-    decorated.sort((a, b) => {
-      const diff = a.desired - b.desired;
-      if (Math.abs(diff) > 0.001) return diff;
-      if (a.u.distanceToRoot !== b.u.distanceToRoot) return a.u.distanceToRoot - b.u.distanceToRoot;
-      return reverseTies ? b.currentIdx - a.currentIdx : a.currentIdx - b.currentIdx;
-    });
-    decorated.forEach(({ u }, idx) => {
-      u.order = idx;
-    });
+    return indexMaps;
   };
 
-  for (let pass = 0; pass < 6; pass += 1) {
-    for (let g = minGen + 1; g <= maxGen; g += 1) sortRow(g, 'parents');
-    for (let g = maxGen - 1; g >= minGen; g -= 1) sortRow(g, 'children');
+  const evaluateOrders = (orders: Map<number, string[]>): OrderCost => {
+    const indexMaps = buildIndexMaps(orders);
+    let crossings = 0;
+    let span = 0;
+    linkGroupList.forEach((links) => {
+      const coords: Array<{ p: number; c: number }> = [];
+      for (let i = 0; i < links.length; i += 1) {
+        const link = links[i];
+        const pIdx = indexMaps.get(link.parentGen)?.get(link.parentUnitId);
+        const cIdx = indexMaps.get(link.childGen)?.get(link.childUnitId);
+        if (pIdx === undefined || cIdx === undefined) continue;
+        const p = pIdx + link.parentFraction;
+        const c = cIdx + link.childFraction;
+        span += Math.abs(p - c);
+        coords.push({ p, c });
+      }
+      for (let i = 0; i < coords.length; i += 1) {
+        for (let j = i + 1; j < coords.length; j += 1) {
+          const dp = coords[i].p - coords[j].p;
+          if (Math.abs(dp) < 1e-6) continue;
+          const dc = coords[i].c - coords[j].c;
+          if (Math.abs(dc) < 1e-6) continue;
+          if (dp * dc < 0) crossings += 1;
+        }
+      }
+    });
+    return { crossings, span };
+  };
+
+  // Move each unit toward the average position of its already-placed relatives.
+  const sweepRow = (
+    orders: Map<number, string[]>,
+    indexMaps: Map<number, Map<string, number>>,
+    gen: number,
+    direction: 'fromParents' | 'fromChildren',
+  ) => {
+    const row = orders.get(gen) || [];
+    if (row.length < 2) return;
+    const desired = new Map<string, { sum: number; count: number }>();
+    const addDesired = (unitId: string, value: number) => {
+      const entry = desired.get(unitId);
+      if (entry) {
+        entry.sum += value;
+        entry.count += 1;
+      } else {
+        desired.set(unitId, { sum: value, count: 1 });
+      }
+    };
+    linkGroupList.forEach((links) => {
+      links.forEach((link) => {
+        if (direction === 'fromParents') {
+          if (link.childGen !== gen || link.parentGen >= gen) return;
+          const parentIdx = indexMaps.get(link.parentGen)?.get(link.parentUnitId);
+          if (parentIdx === undefined) return;
+          addDesired(link.childUnitId, parentIdx + link.parentFraction - link.childFraction);
+        } else {
+          if (link.parentGen !== gen || link.childGen <= gen) return;
+          const childIdx = indexMaps.get(link.childGen)?.get(link.childUnitId);
+          if (childIdx === undefined) return;
+          addDesired(link.parentUnitId, childIdx + link.childFraction - link.parentFraction);
+        }
+      });
+    });
+    const original = new Map(row.map((id, idx) => [id, idx]));
+    row.sort((a, b) => {
+      const da = desired.get(a);
+      const db = desired.get(b);
+      const va = da && da.count ? da.sum / da.count : original.get(a) ?? 0;
+      const vb = db && db.count ? db.sum / db.count : original.get(b) ?? 0;
+      if (Math.abs(va - vb) > 1e-6) return va - vb;
+      return (original.get(a) ?? 0) - (original.get(b) ?? 0);
+    });
+    const map = new Map<string, number>();
+    row.forEach((id, idx) => map.set(id, idx));
+    indexMaps.set(gen, map);
+  };
+
+  const optimizeOrders = (): Map<number, string[]> => {
+    const heavy =
+      allUnits.length > 180 || linkGroupList.reduce((sum, group) => sum + group.length, 0) > 350;
+    const starts: Map<number, string[]>[] = [cloneOrderMap(baseOrder)];
+    const reversed = new Map<number, string[]>();
+    baseOrder.forEach((row, gen) => reversed.set(gen, [...row].reverse()));
+    starts.push(reversed);
+    const randomStarts = heavy ? 2 : 4;
+    for (let s = 0; s < randomStarts; s += 1) {
+      const rng = mulberry32((normalizedVariant + 1) * 7919 + tree.people.length * 131 + s * 977 + 13);
+      const shuffled = new Map<number, string[]>();
+      baseOrder.forEach((row, gen) => {
+        const copy = [...row];
+        for (let i = copy.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(rng() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        shuffled.set(gen, copy);
+      });
+      starts.push(shuffled);
+    }
+
+    let bestOrders = cloneOrderMap(baseOrder);
+    let bestCost = evaluateOrders(bestOrders);
+    const maxPasses = heavy ? 5 : 8;
+    const swapRounds = heavy ? 2 : 6;
+
+    starts.forEach((start) => {
+      const orders = cloneOrderMap(start);
+      let localBestOrders = cloneOrderMap(orders);
+      let localBestCost = evaluateOrders(orders);
+      let stalePasses = 0;
+
+      for (let pass = 0; pass < maxPasses; pass += 1) {
+        const indexMaps = buildIndexMaps(orders);
+        for (let g = minGen; g <= maxGen; g += 1) sweepRow(orders, indexMaps, g, 'fromParents');
+        let cost = evaluateOrders(orders);
+        if (isBetterCost(cost, localBestCost)) {
+          localBestCost = cost;
+          localBestOrders = cloneOrderMap(orders);
+          stalePasses = 0;
+        } else {
+          stalePasses += 1;
+        }
+        for (let g = maxGen; g >= minGen; g -= 1) sweepRow(orders, indexMaps, g, 'fromChildren');
+        cost = evaluateOrders(orders);
+        if (isBetterCost(cost, localBestCost)) {
+          localBestCost = cost;
+          localBestOrders = cloneOrderMap(orders);
+          stalePasses = 0;
+        } else {
+          stalePasses += 1;
+        }
+        if (stalePasses >= 3) break;
+      }
+
+      // Adjacent-swap local search catches inversions that barycenter sweeps leave behind.
+      const localOrders = cloneOrderMap(localBestOrders);
+      let localCost = localBestCost;
+      for (let round = 0; round < swapRounds; round += 1) {
+        let improved = false;
+        for (let g = minGen; g <= maxGen; g += 1) {
+          const row = localOrders.get(g);
+          if (!row || row.length < 2) continue;
+          for (let i = 0; i < row.length - 1; i += 1) {
+            [row[i], row[i + 1]] = [row[i + 1], row[i]];
+            const candidate = evaluateOrders(localOrders);
+            if (isBetterCost(candidate, localCost)) {
+              localCost = candidate;
+              improved = true;
+            } else {
+              [row[i], row[i + 1]] = [row[i + 1], row[i]];
+            }
+          }
+        }
+        if (!improved) break;
+      }
+
+      if (isBetterCost(localCost, bestCost)) {
+        bestCost = localCost;
+        bestOrders = cloneOrderMap(localOrders);
+      }
+    });
+
+    return bestOrders;
+  };
+
+  const cachedForTree = orderingCache.get(tree);
+  const cachedOrders = cachedForTree?.get(normalizedVariant);
+  let orders: Map<number, string[]>;
+  if (cachedOrders) {
+    orders = cloneOrderMap(cachedOrders);
+  } else {
+    orders = linkGroupList.length ? optimizeOrders() : cloneOrderMap(baseOrder);
+    const cacheEntry = cachedForTree || new Map<number, Map<number, string[]>>();
+    cacheEntry.set(normalizedVariant, cloneOrderMap(orders));
+    if (!cachedForTree) orderingCache.set(tree, cacheEntry);
   }
 
-  // Pack units horizontally in each generation row.
-  unitsInGen.forEach((list) => {
-    list.sort((a, b) => a.order - b.order);
-    list.forEach((u, idx) => {
-      u.order = idx;
+  gens.forEach((gen) => {
+    const row = orders.get(gen) || [];
+    row.forEach((unitId, idx) => {
+      const unit = unitById.get(unitId);
+      if (unit) unit.order = idx;
     });
   });
 
-  const rowWidths = new Map<number, number>();
-  unitsInGen.forEach((list, gen) => {
+  const gapBetween = (a: InternalUnit, b: InternalUnit): number => {
+    const sharesParent = Array.from(a.parentUnitIds).some((id) => b.parentUnitIds.has(id));
+    const areRelated = a.relatedUnitIds.has(b.id) || b.relatedUnitIds.has(a.id);
+    return sharesParent || areRelated ? SIBLING_UNIT_GAP : UNIT_GAP;
+  };
+
+  // Initial left-to-right packing (satisfies minimum gaps and order constraints).
+  unitsInGen.forEach((list) => {
+    list.sort((a, b) => a.order - b.order);
     let cursor = 0;
     list.forEach((u, idx) => {
       u.x = cursor;
       cursor += u.width;
       const next = list[idx + 1];
-      if (next) {
-        const sharesParent = Array.from(u.parentUnitIds).some((id) => next.parentUnitIds.has(id));
-        const areRelated = u.relatedUnitIds.has(next.id);
-        cursor += sharesParent || areRelated ? SIBLING_UNIT_GAP : UNIT_GAP;
-      }
+      if (next) cursor += gapBetween(u, next);
     });
-    rowWidths.set(gen, cursor);
   });
+
+  // Coordinate refinement: pull units toward their parents/children while keeping order and gaps.
+  const relaxRow = (gen: number, direction: 'down' | 'up') => {
+    const list = unitsInGen.get(gen);
+    if (!list || !list.length) return;
+    const sums = new Map<string, number>();
+    const weights = new Map<string, number>();
+    linkGroupList.forEach((links) => {
+      links.forEach((link) => {
+        if (direction === 'down') {
+          if (link.childGen !== gen || link.parentGen >= gen) return;
+          const parentUnit = unitById.get(link.parentUnitId);
+          const childUnit = unitById.get(link.childUnitId);
+          if (!parentUnit || !childUnit) return;
+          const desiredLeft = parentUnit.x + link.parentFraction * parentUnit.width - link.childFraction * childUnit.width;
+          sums.set(childUnit.id, (sums.get(childUnit.id) || 0) + desiredLeft);
+          weights.set(childUnit.id, (weights.get(childUnit.id) || 0) + 1);
+        } else {
+          if (link.parentGen !== gen || link.childGen <= gen) return;
+          const parentUnit = unitById.get(link.parentUnitId);
+          const childUnit = unitById.get(link.childUnitId);
+          if (!parentUnit || !childUnit) return;
+          const desiredLeft = childUnit.x + link.childFraction * childUnit.width - link.parentFraction * parentUnit.width;
+          sums.set(parentUnit.id, (sums.get(parentUnit.id) || 0) + desiredLeft);
+          weights.set(parentUnit.id, (weights.get(parentUnit.id) || 0) + 1);
+        }
+      });
+    });
+    if (!sums.size) return;
+
+    const cumulative: number[] = [];
+    let offset = 0;
+    list.forEach((u, idx) => {
+      if (idx > 0) {
+        const prev = list[idx - 1];
+        offset += prev.width + gapBetween(prev, u);
+      }
+      cumulative[idx] = offset;
+    });
+    const values: number[] = [];
+    const isoWeights: number[] = [];
+    list.forEach((u, idx) => {
+      const weight = weights.get(u.id) || 0;
+      const desiredLeft = weight > 0 ? (sums.get(u.id) || 0) / weight : u.x;
+      values.push(desiredLeft - cumulative[idx]);
+      isoWeights.push(weight > 0 ? weight : 0.25);
+    });
+    const solved = isotonicRegression(values, isoWeights);
+    list.forEach((u, idx) => {
+      u.x = solved[idx] + cumulative[idx];
+    });
+  };
+
+  for (let pass = 0; pass < 8; pass += 1) {
+    for (let g = minGen; g <= maxGen; g += 1) relaxRow(g, 'down');
+    for (let g = maxGen; g >= minGen; g -= 1) relaxRow(g, 'up');
+  }
 
   // Align horizontally so the focal root's unit sits at x-center = 0.
   const rootUnitId = unitOfPerson.get(rootPerson.id);
