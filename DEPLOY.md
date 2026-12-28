@@ -55,6 +55,59 @@ docker run -d --name korni --restart unless-stopped \
 
 > Бесплатные тарифы Render/Railway могут засыпать или не давать постоянный диск — для сохранности данных проверьте условия тарифа.
 
+## Vercel: можно ли задеплоить и как
+
+**Целиком текущий сервис на Vercel задеплоить нельзя.** Причины:
+
+- Vercel запускает код как serverless-функции: нет одного долгоживущего процесса и нет постоянного диска. Файл `server/data/db.json` в `/tmp` живёт только до перезапуска инстанса и не общий между запросами — комнаты, пользователи и история пропадут.
+- Realtime-синхронизация через SSE (`/api/rooms/:id/events`) рассчитана на долгоживущее соединение; serverless-функции Vercel ограничены по времени.
+- `server/index.mjs` — обычный `http.createServer`, его нельзя просто указать как точку входа Vercel.
+
+### Вариант A (рекомендуется): фронтенд на Vercel, API — на Railway/Fly/Render/VPS
+
+1. Поднимите бэкенд на Railway (или другом хосте с постоянным диском) по инструкции выше. Получите публичный домен API, например `korni-api.up.railway.app`.
+2. В корне проекта создайте `vercel.json` (шаблон — `vercel.json.example`):
+   ```json
+   {
+     "buildCommand": "npm run build",
+     "outputDirectory": "dist",
+     "rewrites": [
+       { "source": "/api/:path*", "destination": "https://korni-api.up.railway.app/api/:path*" },
+       { "source": "/(.*)", "destination": "/index.html" }
+     ]
+   }
+   ```
+3. На бэкенде задайте:
+   ```env
+   PUBLIC_URL=https://ваш-проект.vercel.app
+   YANDEX_CLIENT_ID=...
+   YANDEX_CLIENT_SECRET=...
+   ```
+4. В Яндекс OAuth добавьте Callback URL:
+   ```text
+   https://ваш-проект.vercel.app/api/auth/yandex/callback
+   ```
+5. Задеплойте фронтенд:
+   ```bash
+   npm i -g vercel
+   vercel
+   vercel --prod
+   ```
+   Или подключите репозиторий в панели Vercel (Framework Preset: Vite, Build Command: `npm run build`, Output Directory: `dist`).
+
+> Проверьте live-обновления: SSE идёт через rewrite Vercel, и Vercel может буферизовать/обрывать долгие ответы. Если синхронизация между участниками не работает — надёжнее держать и фронтенд, и API на одном хосте с volume (Railway/VPS), а не разделять через Vercel.
+
+### Вариант B: полностью на Vercel (требует переделки бэкенда)
+
+Понадобится заменить файловое хранилище и SSE:
+
+- пользователи/сессии/комнаты/история → Postgres (Neon, Supabase, Vercel Postgres);
+- realtime → polling или внешний сервис (Supabase Realtime, Ably, Pusher);
+- API переписать в serverless-функции (`/api/*`), долгие SSE-соединения убрать;
+- для фотографий — объектное хранилище (Vercel Blob / S3) вместо base64 в дереве.
+
+Это уже не «быстрый деплой», а отдельная миграция.
+
 ## Вариант 4. Fly.io
 
 ```bash
