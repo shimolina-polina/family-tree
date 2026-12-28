@@ -16,9 +16,15 @@ import {
   PanelRightClose,
   Quote,
   ArrowUp,
+  Paperclip,
+  Upload,
+  Download,
+  FileText,
+  Loader2,
 } from 'lucide-react';
 import { FamilyTreeData, Person, RelationKind } from '../types';
 import { extractYear, fullName, formatLifeYears, genderLabel, getChildren, getSiblings, getSpouses, kinshipToRoot } from '../utils/relationships';
+import { api, AttachmentMeta } from '../utils/api';
 import { Avatar } from './Avatar';
 
 interface InspectorProps {
@@ -32,6 +38,31 @@ interface InspectorProps {
   onUnlinkSpouse: (personId: string, spouseId: string) => void;
   onSetRoot: (id: string) => void;
   onFocus: (id: string) => void;
+  roomId?: string;
+  attachments?: AttachmentMeta[];
+  onUploadAttachment?: (file: File) => Promise<void>;
+  onDeleteAttachment?: (attachment: AttachmentMeta) => void;
+}
+
+const ATTACHMENT_PREVIEW_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+]);
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function formatAttachmentDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
 function pluralYears(n: number): string {
@@ -52,7 +83,14 @@ export function Inspector({
   onUnlinkSpouse,
   onSetRoot,
   onFocus,
+  roomId,
+  attachments = [],
+  onUploadAttachment,
+  onDeleteAttachment,
 }: InspectorProps) {
+  const [attachmentBusy, setAttachmentBusy] = React.useState(false);
+  const attachmentInputRef = React.useRef<HTMLInputElement>(null);
+
   if (!person) {
     return (
       <aside className="inspector-panel inspector-empty">
@@ -87,6 +125,18 @@ export function Inspector({
   const ageText = b ? (!d && nowYear >= b ? `Возраст: ${pluralYears(nowYear - b)}` : d && d >= b ? `Прожито ${pluralYears(d - b)}` : '') : '';
   const kinship = kinshipToRoot(tree, person.id);
   const isRoot = person.id === tree.rootId;
+
+  const handleAttachmentPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadAttachment) return;
+    setAttachmentBusy(true);
+    try {
+      await onUploadAttachment(file);
+    } finally {
+      setAttachmentBusy(false);
+    }
+  };
 
   return (
     <aside className="inspector-panel">
@@ -209,6 +259,108 @@ export function Inspector({
             </div>
           </div>
         )}
+
+        <div className="inspector-section">
+          <div className="attachments-head">
+            <h4 className="section-caption attachments-caption">
+              <Paperclip size={13} /> Вложения
+              {attachments.length > 0 && <span className="attachments-count">{attachments.length}</span>}
+            </h4>
+            {onUploadAttachment && (
+              <>
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  className="attachment-file-input"
+                  onChange={(e) => void handleAttachmentPick(e)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm attachments-add-btn"
+                  onClick={() => attachmentInputRef.current?.click()}
+                  disabled={attachmentBusy}
+                >
+                  {attachmentBusy ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                  {attachmentBusy ? 'Загрузка…' : 'Прикрепить'}
+                </button>
+              </>
+            )}
+          </div>
+
+          {attachments.length === 0 ? (
+            <p className="muted-note attachments-empty">
+              Фото, сканы документов и другие файлы, прикреплённые к этой карточке, появятся здесь.
+            </p>
+          ) : (
+            <div className="attachment-list">
+              {attachments.map((attachment) => {
+                const url = roomId ? api.attachmentUrl(roomId, attachment.id) : '';
+                const previewable = ATTACHMENT_PREVIEW_MIME.has(attachment.mimeType);
+                return (
+                  <div className="attachment-row" key={attachment.id}>
+                    {previewable && url ? (
+                      <a
+                        className="attachment-thumb"
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={`Открыть: ${attachment.name}`}
+                      >
+                        <img src={url} alt={attachment.name} loading="lazy" />
+                      </a>
+                    ) : (
+                      <span className="attachment-icon" aria-hidden="true">
+                        <FileText size={17} />
+                      </span>
+                    )}
+                    <div className="attachment-main">
+                      <a
+                        className="attachment-name"
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={attachment.name}
+                      >
+                        {attachment.name}
+                      </a>
+                      <span className="attachment-meta">
+                        {formatFileSize(attachment.size)}
+                        {attachment.uploadedByName ? ` · ${attachment.uploadedByName}` : ''}
+                        {attachment.uploadedAt ? ` · ${formatAttachmentDate(attachment.uploadedAt)}` : ''}
+                      </span>
+                    </div>
+                    <div className="attachment-actions">
+                      {url && (
+                        <a
+                          className="icon-btn tiny"
+                          href={api.attachmentUrl(roomId!, attachment.id, true)}
+                          title="Скачать файл"
+                          aria-label={`Скачать ${attachment.name}`}
+                        >
+                          <Download size={14} />
+                        </a>
+                      )}
+                      {onDeleteAttachment && (
+                        <button
+                          type="button"
+                          className="icon-btn tiny danger-ghost"
+                          onClick={() => onDeleteAttachment(attachment)}
+                          title="Удалить вложение"
+                          aria-label={`Удалить вложение ${attachment.name}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p className="attachments-hint">
+            Можно прикреплять фото, сканы документов и другие файлы до 25 МБ. Вложения видны всем участникам комнаты.
+          </p>
+        </div>
 
         <div className="inspector-section">
           <h4 className="section-caption">Родственные связи</h4>

@@ -20,6 +20,7 @@ interface TreeCanvasProps {
   onNodeDragPreview: (id: string, xOffset: number) => void;
   onNodeDragEnd: (id: string, xOffset: number) => void;
   onNodeDragCancel: () => void;
+  attachmentCounts?: Record<string, number>;
 }
 
 interface NodeDragState {
@@ -53,6 +54,7 @@ export function TreeCanvas({
   onNodeDragPreview,
   onNodeDragEnd,
   onNodeDragCancel,
+  attachmentCounts,
 }: TreeCanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [transform, setTransformState] = useState<Transform>({ x: 0, y: 0, scale: 0.9 });
@@ -540,6 +542,7 @@ export function TreeCanvas({
                   dimmed={dimmed}
                   inLineage={Boolean(lineageIds?.has(p.id))}
                   dragging={p.id === draggingNodeId}
+                  attachmentCount={attachmentCounts?.[p.id] ?? 0}
                   onSelect={handleCardSelect}
                   onAdd={onAddRelative}
                   onEdit={handleCardEdit}

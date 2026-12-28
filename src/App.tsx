@@ -44,6 +44,7 @@ import { downloadBlob, exportJSON, mergeTrees, pluralPeople, slugifyFileName } f
 import {
   api,
   API_CLIENT_ID,
+  AttachmentMeta,
   HistoryEntry,
   RoomState,
   RoomSummary,
@@ -179,6 +180,13 @@ export default function App() {
     [tree, layoutVariant, dragPreview],
   );
   const selectedPerson = selectedId ? getPerson(tree.people, selectedId) || null : null;
+  const attachmentCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    Object.entries(activeRoom?.attachments || {}).forEach(([personId, list]) => {
+      if (Array.isArray(list) && list.length) counts[personId] = list.length;
+    });
+    return counts;
+  }, [activeRoom?.attachments]);
 
   const pushToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = toastIdRef.current++;
@@ -597,6 +605,55 @@ export default function App() {
       window.history.replaceState({}, '', '/');
     }
   }, []);
+
+  const handleUploadAttachment = useCallback(
+    async (personId: string, file: File) => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId) return;
+      if (file.size > 25 * 1024 * 1024) {
+        pushToast('Файл больше 25 МБ — уменьшите его размер и попробуйте снова', 'error');
+        return;
+      }
+      try {
+        const res = await api.uploadAttachment(roomId, personId, file);
+        if (activeRoomIdRef.current === roomId) mergeRoomMeta(res.room);
+        pushToast(`Файл «${file.name}» прикреплён`, 'success');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Не удалось загрузить вложение', 'error');
+      }
+    },
+    [mergeRoomMeta, pushToast],
+  );
+
+  const handleDeleteAttachment = useCallback(
+    (personId: string, attachment: AttachmentMeta) => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId) return;
+      setConfirm({
+        title: `Удалить вложение «${attachment.name}»?`,
+        description: (
+          <div>
+            <p>Файл будет удалён с сервера для всех участников комнаты.</p>
+            <p className="confirm-subnote">Это действие нельзя отменить кнопкой «Отменить» — файл придётся прикрепить заново.</p>
+          </div>
+        ),
+        confirmLabel: 'Удалить',
+        danger: true,
+        onConfirm: () => {
+          void (async () => {
+            try {
+              const res = await api.deleteAttachment(roomId, personId, attachment.id);
+              if (activeRoomIdRef.current === roomId) mergeRoomMeta(res.room);
+              pushToast('Вложение удалено', 'info');
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Не удалось удалить вложение', 'error');
+            }
+          })();
+        },
+      });
+    },
+    [mergeRoomMeta, pushToast],
+  );
 
   const handleRestoreHistory = useCallback(
     (entry: HistoryEntry) => {
@@ -1247,6 +1304,7 @@ export default function App() {
               onNodeDragPreview={handleNodeDragPreview}
               onNodeDragEnd={handleNodeMove}
               onNodeDragCancel={handleNodeDragCancel}
+              attachmentCounts={attachmentCounts}
             />
           ) : (
             <ListView
@@ -1329,6 +1387,14 @@ export default function App() {
               setSelectedId(id);
               requestFocus(id);
             }}
+            roomId={activeRoom.id}
+            attachments={selectedPerson ? activeRoom.attachments?.[selectedPerson.id] || [] : []}
+            onUploadAttachment={
+              selectedPerson ? (file) => handleUploadAttachment(selectedPerson.id, file) : undefined
+            }
+            onDeleteAttachment={
+              selectedPerson ? (attachment) => handleDeleteAttachment(selectedPerson.id, attachment) : undefined
+            }
           />
         </div>
       </div>

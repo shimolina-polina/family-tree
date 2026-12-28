@@ -32,6 +32,16 @@ export interface RoomInvite {
   createdAt: string;
 }
 
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  uploadedAt: string;
+  uploadedBy: string;
+  uploadedByName: string;
+}
+
 export interface RoomState {
   id: string;
   name: string;
@@ -39,6 +49,7 @@ export interface RoomState {
   version: number;
   currentHistoryId: string;
   tree: FamilyTreeData;
+  attachments: Record<string, AttachmentMeta[]>;
   members: ServerUser[];
   invites: RoomInvite[];
   createdAt: string;
@@ -146,6 +157,29 @@ export const api = {
     apiFetch<{ valid: true; roomName: string }>(`/api/invites/${encodeURIComponent(token)}`),
   acceptInvite: (token: string) =>
     apiFetch<{ room: RoomState }>(`/api/invites/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
+
+  uploadAttachment: (roomId: string, personId: string, file: File) =>
+    apiFetch<{ attachment: AttachmentMeta; room: RoomState }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/people/${encodeURIComponent(personId)}/attachments?name=${encodeURIComponent(file.name)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Client-Id': API_CLIENT_ID,
+        },
+        body: file,
+      },
+    ),
+  deleteAttachment: (roomId: string, personId: string, attachmentId: string) =>
+    apiFetch<{ room: RoomState }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/people/${encodeURIComponent(personId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'X-Client-Id': API_CLIENT_ID },
+      },
+    ),
+  attachmentUrl: (roomId: string, attachmentId: string, download = false) =>
+    `/api/rooms/${encodeURIComponent(roomId)}/attachments/${encodeURIComponent(attachmentId)}${download ? '?download=1' : ''}`,
 
   roomEventsUrl: (roomId: string) => `/api/rooms/${encodeURIComponent(roomId)}/events`,
 };

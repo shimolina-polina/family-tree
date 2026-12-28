@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, Crown } from 'lucide-react';
+import { Plus, Crown, Paperclip } from 'lucide-react';
 import { Person } from '../types';
 import { formatLifeYears } from '../utils/relationships';
 import { CARD_H, CARD_W } from '../utils/layout';
@@ -14,6 +14,7 @@ interface PersonCardProps {
   dimmed?: boolean;
   inLineage?: boolean;
   dragging?: boolean;
+  attachmentCount?: number;
   onSelect: (id: string) => void;
   onAdd: (anchorId: string) => void;
   onEdit: (id: string) => void;
@@ -29,6 +30,7 @@ export const PersonCard = React.memo(function PersonCard({
   dimmed = false,
   inLineage = false,
   dragging = false,
+  attachmentCount = 0,
   onSelect,
   onAdd,
   onEdit,
@@ -47,6 +49,12 @@ export const PersonCard = React.memo(function PersonCard({
           <Crown size={10} strokeWidth={2.4} />
           <span>Центр</span>
         </div>
+      )}
+      {attachmentCount > 0 && (
+        <span className="card-attachment-badge" title={`Вложений: ${attachmentCount}`}>
+          <Paperclip size={10} strokeWidth={2.3} />
+          <span>{attachmentCount}</span>
+        </span>
       )}
       <button
         type="button"

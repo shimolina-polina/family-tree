@@ -24,6 +24,17 @@ const DB_PATH = path.join(DATA_DIR, 'db.json');
 const MAX_HISTORY = 120;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 40 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const INLINE_ATTACHMENT_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'application/pdf',
+]);
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 const YANDEX_CLIENT_ID = process.env.YANDEX_CLIENT_ID || '';
 const YANDEX_CLIENT_SECRET = process.env.YANDEX_CLIENT_SECRET || '';
 const YANDEX_ENABLED = Boolean(YANDEX_CLIENT_ID && YANDEX_CLIENT_SECRET);
@@ -51,6 +62,9 @@ function loadDb() {
 }
 
 const db = loadDb();
+Object.values(db.rooms).forEach((room) => {
+  if (!room.attachments || typeof room.attachments !== 'object') room.attachments = {};
+});
 
 function saveDb() {
   const tmpPath = `${DB_PATH}.tmp`;
@@ -160,6 +174,7 @@ function roomForClient(room) {
     version: room.version,
     currentHistoryId: room.currentHistoryId,
     tree: cloneJson(room.tree),
+    attachments: cloneJson(room.attachments || {}),
     members,
     invites,
     createdAt: room.createdAt,
@@ -167,6 +182,44 @@ function roomForClient(room) {
     updatedBy: room.updatedBy || '',
     updatedByName: room.updatedByName || '',
   };
+}
+
+function attachmentFilePath(roomId, attachmentId) {
+  return path.join(UPLOADS_DIR, roomId, attachmentId);
+}
+
+function findAttachment(room, attachmentId) {
+  const map = room.attachments || {};
+  for (const [personId, list] of Object.entries(map)) {
+    if (!Array.isArray(list)) continue;
+    const attachment = list.find((item) => item && item.id === attachmentId);
+    if (attachment) return { personId, attachment };
+  }
+  return null;
+}
+
+function deleteAttachmentFiles(roomId, attachments) {
+  attachments.forEach((attachment) => {
+    if (!attachment || !attachment.id) return;
+    try {
+      fs.unlinkSync(attachmentFilePath(roomId, attachment.id));
+    } catch {
+      // File may already be missing — nothing to clean up.
+    }
+  });
+}
+
+function clientIdFromRequest(req) {
+  const header = req.headers['x-client-id'];
+  return typeof header === 'string' && header ? header.slice(0, 100) : null;
+}
+
+function sanitizeAttachmentName(raw) {
+  const cleaned = String(raw || 'file')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 200);
+  return cleaned || 'file';
 }
 
 function trimHistory(room) {
@@ -196,6 +249,16 @@ function recordRoomVersion(room, tree, author, action) {
     action: action || 'Изменение древа',
     createdAt,
   });
+  // Drop attachments of people that no longer exist in the tree.
+  if (room.attachments && typeof room.attachments === 'object') {
+    const existingIds = new Set((tree.people || []).map((p) => p && p.id).filter(Boolean));
+    Object.keys(room.attachments).forEach((personId) => {
+      if (existingIds.has(personId)) return;
+      const removed = Array.isArray(room.attachments[personId]) ? room.attachments[personId] : [];
+      deleteAttachmentFiles(room.id, removed);
+      delete room.attachments[personId];
+    });
+  }
   trimHistory(room);
 }
 
@@ -719,6 +782,7 @@ async function handleApi(req, res, url) {
       ownerId: user.id,
       memberIds: [user.id],
       tree: cloneJson(tree),
+      attachments: {},
       version: 1,
       currentHistoryId: historyId,
       createdAt,
@@ -781,6 +845,85 @@ async function handleApi(req, res, url) {
 
     const user = getAuthUserOrThrow(req);
     requireRoomMember(room, user);
+
+    // GET /api/rooms/:roomId/attachments/:attachmentId
+    if (method === 'GET' && sub === 'attachments' && segments.length === 5) {
+      const attachmentId = segments[4];
+      const found = findAttachment(room, attachmentId);
+      if (!found) throw new HttpError(404, 'Вложение не найдено');
+      const filePath = attachmentFilePath(room.id, attachmentId);
+      if (!fs.existsSync(filePath)) throw new HttpError(404, 'Файл вложения не найден на диске');
+      const attachment = found.attachment;
+      const stat = fs.statSync(filePath);
+      const inline = INLINE_ATTACHMENT_MIME.has(attachment.mimeType);
+      const forceDownload = url.searchParams.get('download') === '1' || !inline;
+      const encodedName = encodeURIComponent(attachment.name || 'file');
+      res.writeHead(200, {
+        'Content-Type': attachment.mimeType || 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Content-Disposition': `${forceDownload ? 'attachment' : 'inline'}; filename="attachment"; filename*=UTF-8''${encodedName}`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600',
+      });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // POST /api/rooms/:roomId/people/:personId/attachments
+    if (method === 'POST' && sub === 'people' && segments.length === 6 && segments[5] === 'attachments') {
+      const personId = segments[4];
+      const personExists =
+        Array.isArray(room.tree.people) && room.tree.people.some((p) => p && p.id === personId);
+      if (!personExists) throw new HttpError(404, 'Человек не найден в древе');
+      const name = sanitizeAttachmentName(url.searchParams.get('name') || 'file');
+      const mimeType =
+        String(req.headers['content-type'] || 'application/octet-stream')
+          .split(';')[0]
+          .trim()
+          .toLowerCase() || 'application/octet-stream';
+      const data = await readBody(req, MAX_ATTACHMENT_BYTES);
+      if (!data.length) throw new HttpError(400, 'Файл пустой');
+      const attachment = {
+        id: `att_${crypto.randomUUID()}`,
+        name,
+        mimeType,
+        size: data.length,
+        uploadedAt: nowIso(),
+        uploadedBy: user.id,
+        uploadedByName: user.displayName,
+      };
+      fs.mkdirSync(path.join(UPLOADS_DIR, room.id), { recursive: true });
+      fs.writeFileSync(attachmentFilePath(room.id, attachment.id), data);
+      if (!room.attachments || typeof room.attachments !== 'object') room.attachments = {};
+      if (!Array.isArray(room.attachments[personId])) room.attachments[personId] = [];
+      room.attachments[personId].push(attachment);
+      saveDb();
+      broadcastRoom(room, clientIdFromRequest(req));
+      sendJson(res, 201, { attachment, room: roomForClient(room) });
+      return;
+    }
+
+    // DELETE /api/rooms/:roomId/people/:personId/attachments/:attachmentId
+    if (
+      method === 'DELETE' &&
+      sub === 'people' &&
+      segments.length === 7 &&
+      segments[5] === 'attachments'
+    ) {
+      const personId = segments[4];
+      const attachmentId = segments[6];
+      const list = room.attachments?.[personId];
+      if (!Array.isArray(list)) throw new HttpError(404, 'Вложение не найдено');
+      const index = list.findIndex((item) => item && item.id === attachmentId);
+      if (index < 0) throw new HttpError(404, 'Вложение не найдено');
+      const [removed] = list.splice(index, 1);
+      if (!list.length) delete room.attachments[personId];
+      deleteAttachmentFiles(room.id, [removed]);
+      saveDb();
+      broadcastRoom(room, clientIdFromRequest(req));
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
 
     // GET /api/rooms/:roomId
     if (method === 'GET' && !sub) {
