@@ -1,0 +1,896 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+
+try {
+  const envPath = path.join(ROOT_DIR, '.env');
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envPath);
+  }
+} catch {
+  // Optional .env file — ignore read errors.
+}
+
+const PORT = Number(process.env.PORT || 8787);
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const DB_PATH = path.join(DATA_DIR, 'db.json');
+const MAX_HISTORY = 120;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_BODY_BYTES = 40 * 1024 * 1024;
+const YANDEX_CLIENT_ID = process.env.YANDEX_CLIENT_ID || '';
+const YANDEX_CLIENT_SECRET = process.env.YANDEX_CLIENT_SECRET || '';
+const YANDEX_ENABLED = Boolean(YANDEX_CLIENT_ID && YANDEX_CLIENT_SECRET);
+const SESSION_COOKIE = 'korni_session';
+
+const USER_COLORS = ['#2F5648', '#B9785C', '#6C879B', '#B58E4B', '#9A6D78', '#6E8B74', '#4E7A72', '#B0784F'];
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function loadDb() {
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+      return {
+        users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+        sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+        rooms: parsed.rooms && typeof parsed.rooms === 'object' ? parsed.rooms : {},
+        invites: parsed.invites && typeof parsed.invites === 'object' ? parsed.invites : {},
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read database, starting fresh:', err);
+  }
+  return { users: {}, sessions: {}, rooms: {}, invites: {} };
+}
+
+const db = loadDb();
+
+function saveDb() {
+  const tmpPath = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db));
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function colorForId(id) {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return USER_COLORS[hash % USER_COLORS.length];
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    login: user.login,
+    displayName: user.displayName,
+    provider: user.provider,
+    color: user.color,
+    avatar: user.avatar || undefined,
+  };
+}
+
+function sanitizeTree(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.people)) {
+    throw new HttpError(400, 'Некорректные данные древа');
+  }
+  const people = raw.people.filter((p) => p && typeof p === 'object' && typeof p.id === 'string');
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Моё семейное древо';
+  const rootId = typeof raw.rootId === 'string' ? raw.rootId : '';
+  const xOffsets =
+    raw.xOffsets && typeof raw.xOffsets === 'object' && !Array.isArray(raw.xOffsets)
+      ? Object.fromEntries(
+          Object.entries(raw.xOffsets).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)),
+        )
+      : undefined;
+  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso();
+  return {
+    version: 1,
+    name,
+    rootId,
+    people,
+    ...(xOffsets && Object.keys(xOffsets).length ? { xOffsets } : {}),
+    updatedAt,
+  };
+}
+
+function getRoomOrThrow(roomId) {
+  const room = db.rooms[roomId];
+  if (!room) throw new HttpError(404, 'Комната не найдена');
+  return room;
+}
+
+function requireRoomMember(room, user) {
+  if (!room.memberIds.includes(user.id)) {
+    throw new HttpError(403, 'Нет доступа к этой комнате');
+  }
+}
+
+function roomSummary(room, user) {
+  return {
+    id: room.id,
+    name: room.name,
+    ownerId: room.ownerId,
+    role: room.ownerId === user.id ? 'owner' : 'member',
+    memberCount: room.memberIds.length,
+    version: room.version,
+    updatedAt: room.updatedAt,
+    updatedByName: room.updatedByName || '',
+  };
+}
+
+function roomForClient(room) {
+  const members = room.memberIds
+    .map((id) => db.users[id])
+    .filter(Boolean)
+    .map(publicUser);
+  const invites = Object.values(db.invites)
+    .filter((inv) => inv.roomId === room.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((inv) => ({
+      token: inv.token,
+      createdBy: inv.createdBy,
+      createdByName: inv.createdByName,
+      createdAt: inv.createdAt,
+    }));
+  return {
+    id: room.id,
+    name: room.name,
+    ownerId: room.ownerId,
+    version: room.version,
+    currentHistoryId: room.currentHistoryId,
+    tree: cloneJson(room.tree),
+    members,
+    invites,
+    createdAt: room.createdAt,
+    updatedAt: room.updatedAt,
+    updatedBy: room.updatedBy || '',
+    updatedByName: room.updatedByName || '',
+  };
+}
+
+function trimHistory(room) {
+  while (room.history.length > MAX_HISTORY) {
+    const removed = room.history.shift();
+    if (removed && room.snapshots) delete room.snapshots[removed.id];
+  }
+}
+
+function recordRoomVersion(room, tree, author, action) {
+  const historyId = crypto.randomUUID();
+  const createdAt = nowIso();
+  room.version += 1;
+  room.tree = cloneJson(tree);
+  room.name = tree.name || room.name;
+  room.updatedAt = createdAt;
+  room.updatedBy = author.id;
+  room.updatedByName = author.displayName;
+  room.currentHistoryId = historyId;
+  if (!room.snapshots) room.snapshots = {};
+  room.snapshots[historyId] = cloneJson(tree);
+  room.history.push({
+    id: historyId,
+    version: room.version,
+    authorId: author.id,
+    authorName: author.displayName,
+    action: action || 'Изменение древа',
+    createdAt,
+  });
+  trimHistory(room);
+}
+
+// ---------- SSE ----------
+
+/** @type {Map<string, Set<http.ServerResponse>>} */
+const roomClients = new Map();
+
+function sendRoomEvent(res, room, clientId = null) {
+  try {
+    res.write(`event: room-update\ndata: ${JSON.stringify({ room: roomForClient(room), clientId })}\n\n`);
+  } catch {
+    // Connection is gone; cleanup happens on close.
+  }
+}
+
+function broadcastRoom(room, clientId = null) {
+  const clients = roomClients.get(room.id);
+  if (!clients) return;
+  clients.forEach((res) => sendRoomEvent(res, room, clientId));
+}
+
+setInterval(() => {
+  roomClients.forEach((clients) => {
+    clients.forEach((res) => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        // ignore
+      }
+    });
+  });
+}, 25000).unref?.();
+
+// ---------- HTTP helpers ----------
+
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const result = {};
+  header.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx < 0) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) result[key] = decodeURIComponent(val);
+  });
+  return result;
+}
+
+function sessionTokenFromRequest(req) {
+  return parseCookies(req)[SESSION_COOKIE] || '';
+}
+
+function isSecureRequest(req) {
+  return req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+}
+
+function sessionCookieHeader(req, token, maxAgeSeconds) {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function pruneSessions() {
+  const now = Date.now();
+  let changed = false;
+  Object.entries(db.sessions).forEach(([token, session]) => {
+    if (!session || session.expiresAt <= now) {
+      delete db.sessions[token];
+      changed = true;
+    }
+  });
+  if (changed) saveDb();
+}
+
+function currentUser(req) {
+  pruneSessions();
+  const token = sessionTokenFromRequest(req);
+  if (!token) return null;
+  const session = db.sessions[token];
+  if (!session) return null;
+  const user = db.users[session.userId];
+  if (!user) return null;
+  return user;
+}
+
+function createSession(req, res, user) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.sessions[token] = { userId: user.id, expiresAt: Date.now() + SESSION_TTL_MS };
+  saveDb();
+  res.setHeader('Set-Cookie', sessionCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
+  return token;
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function redirect(res, location, extraHeaders = {}) {
+  res.writeHead(302, { Location: location, 'Cache-Control': 'no-store', ...extraHeaders });
+  res.end();
+}
+
+function readBody(req, limit = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new HttpError(413, 'Слишком большой запрос'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const buf = await readBody(req);
+  if (!buf.length) return {};
+  try {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    throw new HttpError(400, 'Некорректный JSON');
+  }
+}
+
+async function readForm(req) {
+  const buf = await readBody(req, 1024 * 1024);
+  return new URLSearchParams(buf.toString('utf8'));
+}
+
+function getAuthUserOrThrow(req) {
+  const user = currentUser(req);
+  if (!user) throw new HttpError(401, 'Требуется вход в аккаунт');
+  return user;
+}
+
+function hashPassword(password, salt) {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function verifyPassword(password, user) {
+  if (!user || !user.passwordHash || !user.passwordSalt) return false;
+  const expected = Buffer.from(user.passwordHash, 'hex');
+  const actual = Buffer.from(hashPassword(password, user.passwordSalt), 'hex');
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function normalizeLogin(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function safeReturnTo(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '/';
+  return value;
+}
+
+function yandexRedirectUri(req) {
+  const publicUrl = (process.env.PUBLIC_URL || '').trim();
+  if (publicUrl) {
+    try {
+      return new URL('/api/auth/yandex/callback', publicUrl).toString();
+    } catch {
+      // fall through to request-derived URL
+    }
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || (isSecureRequest(req) ? 'https' : 'http');
+  const host = req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}/api/auth/yandex/callback`;
+}
+
+// status -> { returnTo, expiresAt }
+const oauthStates = new Map();
+
+function pruneOauthStates() {
+  const now = Date.now();
+  oauthStates.forEach((value, key) => {
+    if (value.expiresAt <= now) oauthStates.delete(key);
+  });
+}
+
+// ---------- Static files ----------
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+};
+
+function serveStatic(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405);
+    res.end();
+    return;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400);
+    res.end();
+    return;
+  }
+  const rel = decoded.replace(/^\/+/, '');
+  let filePath = path.resolve(DIST_DIR, rel || 'index.html');
+  if (!filePath.startsWith(DIST_DIR + path.sep) && filePath !== DIST_DIR) {
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (decoded === '/' || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    // SPA fallback for client-side routes such as /invite/<token>.
+    filePath = path.join(DIST_DIR, 'index.html');
+  }
+  if (!fs.existsSync(filePath)) {
+    const body = 'Frontend is not built yet. Run "npm run build" or use "npm run dev".';
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(body);
+    return;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const stat = fs.statSync(filePath);
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+  });
+  if (req.method === 'HEAD') res.end();
+  else fs.createReadStream(filePath).pipe(res);
+}
+
+// ---------- API handlers ----------
+
+async function handleApi(req, res, url) {
+  const method = req.method || 'GET';
+  const pathname = url.pathname;
+  const segments = pathname
+    .split('/')
+    .filter(Boolean)
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    });
+
+  // /api/health
+  if (method === 'GET' && pathname === '/api/health') {
+    sendJson(res, 200, { ok: true, yandexEnabled: YANDEX_ENABLED });
+    return;
+  }
+
+  // /api/auth/me
+  if (method === 'GET' && pathname === '/api/auth/me') {
+    const user = currentUser(req);
+    sendJson(res, 200, { user: user ? publicUser(user) : null, yandexEnabled: YANDEX_ENABLED });
+    return;
+  }
+
+  // /api/auth/register
+  if (method === 'POST' && pathname === '/api/auth/register') {
+    const body = await readJson(req);
+    const login = String(body.login || '').trim();
+    const loginLower = normalizeLogin(login);
+    const displayName = String(body.displayName || '').trim() || login;
+    const password = String(body.password || '');
+    if (loginLower.length < 2 || loginLower.length > 80) {
+      throw new HttpError(400, 'Логин должен быть от 2 до 80 символов');
+    }
+    if (password.length < 6) {
+      throw new HttpError(400, 'Пароль должен быть не короче 6 символов');
+    }
+    const exists = Object.values(db.users).some((u) => u.loginLower === loginLower);
+    if (exists) throw new HttpError(409, 'Пользователь с таким логином уже существует');
+    const id = `u_${crypto.randomUUID()}`;
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = {
+      id,
+      login,
+      loginLower,
+      displayName: displayName.slice(0, 80),
+      provider: 'password',
+      passwordSalt: salt,
+      passwordHash: hashPassword(password, salt),
+      color: colorForId(id),
+      createdAt: nowIso(),
+    };
+    db.users[id] = user;
+    saveDb();
+    createSession(req, res, user);
+    sendJson(res, 201, { user: publicUser(user), yandexEnabled: YANDEX_ENABLED });
+    return;
+  }
+
+  // /api/auth/login
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const body = await readJson(req);
+    const loginLower = normalizeLogin(body.login);
+    const password = String(body.password || '');
+    const user = Object.values(db.users).find((u) => u.loginLower === loginLower);
+    if (!user) throw new HttpError(401, 'Неверный логин или пароль');
+    if (user.provider === 'yandex' && !user.passwordHash) {
+      throw new HttpError(400, 'Этот аккаунт создан через Яндекс ID — войдите кнопкой «Яндекс ID»');
+    }
+    if (!verifyPassword(password, user)) throw new HttpError(401, 'Неверный логин или пароль');
+    createSession(req, res, user);
+    sendJson(res, 200, { user: publicUser(user), yandexEnabled: YANDEX_ENABLED });
+    return;
+  }
+
+  // /api/auth/logout
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    const token = sessionTokenFromRequest(req);
+    if (token && db.sessions[token]) {
+      delete db.sessions[token];
+      saveDb();
+    }
+    res.setHeader('Set-Cookie', sessionCookieHeader(req, '', 0));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  // /api/auth/yandex/start
+  if (method === 'GET' && pathname === '/api/auth/yandex/start') {
+    if (!YANDEX_ENABLED) {
+      redirect(res, '/?auth_error=yandex_not_configured');
+      return;
+    }
+    pruneOauthStates();
+    const state = crypto.randomBytes(18).toString('base64url');
+    const returnTo = safeReturnTo(url.searchParams.get('returnTo') || '/');
+    oauthStates.set(state, { returnTo, expiresAt: Date.now() + 10 * 60 * 1000 });
+    const redirectUri = yandexRedirectUri(req);
+    console.log(`[Yandex OAuth] redirect_uri = ${redirectUri}`);
+    const authUrl = new URL('https://oauth.yandex.ru/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', YANDEX_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('state', state);
+    redirect(res, authUrl.toString());
+    return;
+  }
+
+  // /api/auth/yandex/callback
+  if (method === 'GET' && pathname === '/api/auth/yandex/callback') {
+    if (!YANDEX_ENABLED) {
+      redirect(res, '/?auth_error=yandex_not_configured');
+      return;
+    }
+    pruneOauthStates();
+    const state = url.searchParams.get('state') || '';
+    const stateData = oauthStates.get(state);
+    oauthStates.delete(state);
+    const returnTo = stateData ? stateData.returnTo : '/';
+    const code = url.searchParams.get('code') || '';
+    if (!stateData || !code) {
+      redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_failed`);
+      return;
+    }
+    try {
+      const redirectUri = yandexRedirectUri(req);
+      const tokenRes = await fetch('https://oauth.yandex.ru/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: YANDEX_CLIENT_ID,
+          client_secret: YANDEX_CLIENT_SECRET,
+          redirect_uri: redirectUri,
+        }),
+      });
+      if (!tokenRes.ok) {
+        const text = await tokenRes.text().catch(() => '');
+        console.error('Yandex token exchange failed:', tokenRes.status, text.slice(0, 300));
+        redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_token`);
+        return;
+      }
+      const tokenJson = await tokenRes.json();
+      const accessToken = tokenJson.access_token;
+      if (!accessToken) {
+        redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_token`);
+        return;
+      }
+      const infoRes = await fetch('https://login.yandex.ru/info?format=json', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!infoRes.ok) {
+        redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_info`);
+        return;
+      }
+      const info = await infoRes.json();
+      const yandexId = String(info.id || '');
+      if (!yandexId) {
+        redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_info`);
+        return;
+      }
+      let user = Object.values(db.users).find((u) => u.yandexId === yandexId);
+      if (!user) {
+        const id = `u_${crypto.randomUUID()}`;
+        let login = String(info.login || info.default_email || `yandex_${yandexId}`).trim();
+        const loginLower = normalizeLogin(login);
+        if (Object.values(db.users).some((u) => u.loginLower === loginLower)) {
+          login = `${login}_${yandexId.slice(-4)}`;
+        }
+        const avatar =
+          info.is_avatar_empty === false && info.default_avatar_id
+            ? `https://avatars.yandex.net/get-yapic/${info.default_avatar_id}/islands-200`
+            : undefined;
+        user = {
+          id,
+          login,
+          loginLower: normalizeLogin(login),
+          displayName: String(info.display_name || info.real_name || info.login || login).trim().slice(0, 80) || login,
+          provider: 'yandex',
+          yandexId,
+          avatar,
+          color: colorForId(id),
+          createdAt: nowIso(),
+        };
+        db.users[id] = user;
+        saveDb();
+      } else if (info.display_name || info.real_name) {
+        user.displayName = String(info.display_name || info.real_name).trim().slice(0, 80) || user.displayName;
+        if (info.is_avatar_empty === false && info.default_avatar_id) {
+          user.avatar = `https://avatars.yandex.net/get-yapic/${info.default_avatar_id}/islands-200`;
+        }
+        saveDb();
+      }
+      createSession(req, res, user);
+      redirect(res, returnTo);
+    } catch (err) {
+      console.error('Yandex OAuth failed:', err);
+      redirect(res, `${returnTo}${returnTo.includes('?') ? '&' : '?'}auth_error=yandex_failed`);
+    }
+    return;
+  }
+
+  // /api/invites/:token (public info)
+  if (method === 'GET' && segments[1] === 'invites' && segments.length === 3) {
+    const token = segments[2];
+    const invite = db.invites[token];
+    const room = invite ? db.rooms[invite.roomId] : null;
+    if (!invite || !room) throw new HttpError(404, 'Приглашение не найдено или отозвано');
+    sendJson(res, 200, { valid: true, roomName: room.name });
+    return;
+  }
+
+  // /api/invites/:token/accept
+  if (method === 'POST' && segments[1] === 'invites' && segments.length === 4 && segments[3] === 'accept') {
+    const user = getAuthUserOrThrow(req);
+    const token = segments[2];
+    const invite = db.invites[token];
+    const room = invite ? db.rooms[invite.roomId] : null;
+    if (!invite || !room) throw new HttpError(404, 'Приглашение не найдено или отозвано');
+    if (!room.memberIds.includes(user.id)) {
+      room.memberIds.push(user.id);
+      saveDb();
+      broadcastRoom(room);
+    }
+    sendJson(res, 200, { room: roomForClient(room) });
+    return;
+  }
+
+  // /api/rooms (list)
+  if (method === 'GET' && pathname === '/api/rooms') {
+    const user = getAuthUserOrThrow(req);
+    const rooms = Object.values(db.rooms)
+      .filter((room) => room.memberIds.includes(user.id))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((room) => roomSummary(room, user));
+    sendJson(res, 200, { rooms });
+    return;
+  }
+
+  // /api/rooms (create)
+  if (method === 'POST' && pathname === '/api/rooms') {
+    const user = getAuthUserOrThrow(req);
+    const body = await readJson(req);
+    const nameRaw = String(body.name || '').trim();
+    const tree = sanitizeTree(body.tree || { version: 1, name: nameRaw || 'Моё семейное древо', rootId: '', people: [] });
+    if (nameRaw) tree.name = nameRaw.slice(0, 120);
+    if (!tree.name) tree.name = 'Моё семейное древо';
+    const id = `r_${crypto.randomBytes(9).toString('base64url')}`;
+    const createdAt = nowIso();
+    const historyId = crypto.randomUUID();
+    const room = {
+      id,
+      name: tree.name,
+      ownerId: user.id,
+      memberIds: [user.id],
+      tree: cloneJson(tree),
+      version: 1,
+      currentHistoryId: historyId,
+      createdAt,
+      updatedAt: createdAt,
+      updatedBy: user.id,
+      updatedByName: user.displayName,
+      history: [
+        {
+          id: historyId,
+          version: 1,
+          authorId: user.id,
+          authorName: user.displayName,
+          action: 'Комната создана',
+          createdAt,
+        },
+      ],
+      snapshots: { [historyId]: cloneJson(tree) },
+    };
+    db.rooms[id] = room;
+    saveDb();
+    sendJson(res, 201, { room: roomForClient(room), summary: roomSummary(room, user) });
+    return;
+  }
+
+  // /api/rooms/:roomId ...
+  if (segments[1] === 'rooms' && segments[2]) {
+    const roomId = segments[2];
+    const room = getRoomOrThrow(roomId);
+    const sub = segments[3];
+
+    // GET /api/rooms/:roomId/events (SSE)
+    if (method === 'GET' && sub === 'events') {
+      const user = currentUser(req);
+      if (!user) throw new HttpError(401, 'Требуется вход в аккаунт');
+      requireRoomMember(room, user);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write('retry: 3000\n\n');
+      sendRoomEvent(res, room, null);
+      let set = roomClients.get(roomId);
+      if (!set) {
+        set = new Set();
+        roomClients.set(roomId, set);
+      }
+      set.add(res);
+      const cleanup = () => {
+        const current = roomClients.get(roomId);
+        if (!current) return;
+        current.delete(res);
+        if (!current.size) roomClients.delete(roomId);
+      };
+      req.on('close', cleanup);
+      res.on('error', cleanup);
+      return;
+    }
+
+    const user = getAuthUserOrThrow(req);
+    requireRoomMember(room, user);
+
+    // GET /api/rooms/:roomId
+    if (method === 'GET' && !sub) {
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
+
+    // PUT /api/rooms/:roomId/tree
+    if (method === 'PUT' && sub === 'tree') {
+      const body = await readJson(req);
+      const nextTree = sanitizeTree(body.tree);
+      const action =
+        typeof body.action === 'string' && body.action.trim()
+          ? body.action.trim().slice(0, 200)
+          : 'Изменение древа';
+      const clientId = typeof body.clientId === 'string' ? body.clientId.slice(0, 100) : null;
+      recordRoomVersion(room, nextTree, user, action);
+      saveDb();
+      broadcastRoom(room, clientId);
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
+
+    // GET /api/rooms/:roomId/history
+    if (method === 'GET' && sub === 'history' && segments.length === 4) {
+      const entries = room.history
+        .slice()
+        .reverse()
+        .map((entry) => ({ ...entry, isCurrent: entry.id === room.currentHistoryId }));
+      sendJson(res, 200, { entries, currentVersion: room.version });
+      return;
+    }
+
+    // POST /api/rooms/:roomId/history/:historyId/restore
+    if (method === 'POST' && sub === 'history' && segments.length === 6 && segments[5] === 'restore') {
+      const historyId = segments[4];
+      const entry = room.history.find((h) => h.id === historyId);
+      if (!entry) throw new HttpError(404, 'Версия не найдена в истории');
+      const snapshot = room.snapshots?.[historyId];
+      if (!snapshot) throw new HttpError(404, 'Снимок версии не найден');
+      const body = await readJson(req).catch(() => ({}));
+      const clientId = typeof body.clientId === 'string' ? body.clientId.slice(0, 100) : null;
+      const restoredTree = sanitizeTree(cloneJson(snapshot));
+      recordRoomVersion(room, restoredTree, user, `Откат к версии ${entry.version} (${entry.action})`);
+      saveDb();
+      broadcastRoom(room, clientId);
+      sendJson(res, 200, { room: roomForClient(room), restoredFrom: entry.version });
+      return;
+    }
+
+    // POST /api/rooms/:roomId/invites
+    if (method === 'POST' && sub === 'invites' && segments.length === 4) {
+      const token = crypto.randomBytes(18).toString('base64url');
+      db.invites[token] = {
+        token,
+        roomId: room.id,
+        createdBy: user.id,
+        createdByName: user.displayName,
+        createdAt: nowIso(),
+      };
+      saveDb();
+      broadcastRoom(room);
+      sendJson(res, 201, { invite: db.invites[token], room: roomForClient(room) });
+      return;
+    }
+
+    // DELETE /api/rooms/:roomId/invites/:token
+    if (method === 'DELETE' && sub === 'invites' && segments.length === 5) {
+      const token = segments[4];
+      const invite = db.invites[token];
+      if (!invite || invite.roomId !== room.id) throw new HttpError(404, 'Приглашение не найдено');
+      delete db.invites[token];
+      saveDb();
+      broadcastRoom(room);
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
+  }
+
+  throw new HttpError(404, 'Метод API не найден');
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname.startsWith('/api/')) {
+      await handleApi(req, res, url);
+      return;
+    }
+    serveStatic(req, res, url.pathname);
+  } catch (err) {
+    if (res.headersSent) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (err instanceof HttpError) {
+      sendJson(res, err.status, { error: err.message });
+    } else {
+      console.error('Unhandled server error:', err);
+      sendJson(res, 500, { error: 'Внутренняя ошибка сервера' });
+    }
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Korni server listening on http://localhost:${PORT}`);
+  console.log(`Data file: ${DB_PATH}`);
+  console.log(`Yandex OAuth: ${YANDEX_ENABLED ? 'enabled' : 'not configured (set YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET)'}`);
+});
