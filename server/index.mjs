@@ -896,10 +896,29 @@ const listenPorts = Array.from(
   new Set([PORT, DEFAULT_PORT].filter((p) => Number.isInteger(p) && p > 0 && p < 65536)),
 );
 
+console.log(`Data dir:  ${DATA_DIR}`);
 console.log(`Data file: ${DB_PATH}`);
+console.log(
+  `Loaded DB: ${Object.keys(db.users).length} users, ${Object.keys(db.rooms).length} rooms, ${Object.keys(db.invites).length} invites`,
+);
 console.log(
   `Yandex OAuth: ${YANDEX_ENABLED ? 'enabled' : 'not configured (set YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET)'}`,
 );
+
+if (process.env.NODE_ENV === 'production') {
+  try {
+    const dataDev = fs.statSync(DATA_DIR).dev;
+    const parentDev = fs.statSync(path.dirname(DATA_DIR)).dev;
+    if (dataDev === parentDev) {
+      console.warn(
+        `WARNING: DATA_DIR (${DATA_DIR}) is on the same filesystem as the container. ` +
+          `Mount a Railway Volume at ${DATA_DIR} and keep DATA_DIR=${DATA_DIR} so users and rooms survive redeploys.`,
+      );
+    }
+  } catch {
+    // Diagnostics are best-effort only.
+  }
+}
 
 listenPorts.forEach((port) => {
   const server = http.createServer(requestHandler);
