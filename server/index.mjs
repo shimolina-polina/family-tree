@@ -863,7 +863,7 @@ async function handleApi(req, res, url) {
   throw new HttpError(404, 'Метод API не найден');
 }
 
-const server = http.createServer(async (req, res) => {
+const requestHandler = async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
@@ -887,10 +887,26 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 500, { error: 'Внутренняя ошибка сервера' });
     }
   }
-});
+};
 
-server.listen(PORT, () => {
-  console.log(`Korni server listening on http://localhost:${PORT}`);
-  console.log(`Data file: ${DB_PATH}`);
-  console.log(`Yandex OAuth: ${YANDEX_ENABLED ? 'enabled' : 'not configured (set YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET)'}`);
+// Railway can inject its own PORT while the public domain targets another port.
+// Listening on both the configured PORT and 8787 makes routing resilient to that.
+const DEFAULT_PORT = 8787;
+const listenPorts = Array.from(
+  new Set([PORT, DEFAULT_PORT].filter((p) => Number.isInteger(p) && p > 0 && p < 65536)),
+);
+
+console.log(`Data file: ${DB_PATH}`);
+console.log(
+  `Yandex OAuth: ${YANDEX_ENABLED ? 'enabled' : 'not configured (set YANDEX_CLIENT_ID and YANDEX_CLIENT_SECRET)'}`,
+);
+
+listenPorts.forEach((port) => {
+  const server = http.createServer(requestHandler);
+  server.on('error', (err) => {
+    console.error(`Server on port ${port} failed:`, err.message);
+  });
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Korni server listening on http://0.0.0.0:${port}`);
+  });
 });
