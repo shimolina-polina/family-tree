@@ -14,5 +14,4 @@ COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY package.json ./
 EXPOSE 8787
-VOLUME ["/data"]
 CMD ["node", "server/index.mjs"]
