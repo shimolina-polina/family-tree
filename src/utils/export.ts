@@ -523,6 +523,7 @@ export function buildTreeSVG(tree: FamilyTreeData, layout: TreeLayout): string {
     const textSecondary = isRoot ? '#C9D8CF' : '#6F766F';
     const yearsFill = isRoot ? '#E6C789' : '#8B6A4B';
     const [line1, line2] = wrapTwoLines(p.firstName, p.lastName);
+    const patronymic = p.patronymic.trim();
     const years = yearsTextForSvg(p);
     const sub = p.birthPlace || p.occupation || '';
 
@@ -543,11 +544,16 @@ export function buildTreeSVG(tree: FamilyTreeData, layout: TreeLayout): string {
     }
 
     parts.push(
-      `<text x="${pos.x + 62}" y="${pos.y + 28}" font-family="Arial, sans-serif" font-size="13" font-weight="700" fill="${textPrimary}">${escapeXml(line1)}</text>`,
+      `<text x="${pos.x + 62}" y="${pos.y + 26}" font-family="Arial, sans-serif" font-size="13" font-weight="700" fill="${textPrimary}">${escapeXml(line1)}</text>`,
     );
     if (line2) {
       parts.push(
-        `<text x="${pos.x + 62}" y="${pos.y + 45}" font-family="Arial, sans-serif" font-size="12" font-weight="600" fill="${textSecondary}">${escapeXml(line2)}</text>`,
+        `<text x="${pos.x + 62}" y="${pos.y + 41}" font-family="Arial, sans-serif" font-size="12" font-weight="600" fill="${textSecondary}">${escapeXml(line2)}</text>`,
+      );
+    }
+    if (patronymic) {
+      parts.push(
+        `<text x="${pos.x + 62}" y="${pos.y + 55}" font-family="Arial, sans-serif" font-size="10.5" font-weight="600" fill="${textSecondary}">${escapeXml(truncate(patronymic, 20))}</text>`,
       );
     }
 

@@ -42,6 +42,8 @@ export const PersonCard = React.memo(function PersonCard({
 }: PersonCardProps) {
   const placeOrRole = person.birthPlace || person.occupation;
   const noStructure = readOnly || structureLocked;
+  const patronymic = person.patronymic.trim();
+  const fullCardName = [person.lastName, person.firstName, patronymic].filter(Boolean).join(' ');
 
   return (
     <div
@@ -80,7 +82,7 @@ export const PersonCard = React.memo(function PersonCard({
         className="person-card-body"
         role="button"
         tabIndex={0}
-        aria-label={`${person.firstName} ${person.lastName}, ${formatLifeYears(person)}`}
+        aria-label={`${fullCardName}, ${formatLifeYears(person)}`}
         onPointerDown={noStructure ? undefined : onDragPointerDown}
         onClick={(e) => {
           e.stopPropagation();
@@ -106,6 +108,11 @@ export const PersonCard = React.memo(function PersonCard({
             <div className="card-last-name" title={person.lastName}>
               {person.lastName || '\u00A0'}
             </div>
+            {patronymic && (
+              <div className="card-patronymic" title={patronymic}>
+                {patronymic}
+              </div>
+            )}
           </div>
         </div>
         <div className="card-divider" />

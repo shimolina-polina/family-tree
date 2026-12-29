@@ -4415,3 +4415,18 @@ select.input {
 .room-member-remove {
   flex-shrink: 0;
 }
+
+.card-patronymic {
+  margin-top: 2px;
+  overflow: hidden;
+  color: #8b8273;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-node.is-root .card-patronymic {
+  color: rgba(255, 253, 247, 0.65);
+}
