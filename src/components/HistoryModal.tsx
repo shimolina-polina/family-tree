@@ -66,7 +66,7 @@ export function HistoryModal({ roomId, version, readOnly = false, onClose, onRes
     >
       {readOnly && (
         <div className="info-banner history-readonly-banner">
-          Режим только для чтения: историю можно просматривать, но откатывать версии нельзя.
+          Откат версий недоступен для вашей роли доступа: историю можно только просматривать.
         </div>
       )}
       {loading ? (

@@ -33,6 +33,7 @@ interface PersonModalProps {
   anchorId?: string;
   initialRelation?: RelationKind;
   person?: Person;
+  limitedProfile?: boolean;
   onClose: () => void;
   onSave: (payload: PersonModalSubmit) => void;
 }
@@ -107,7 +108,7 @@ async function resizePhoto(file: File): Promise<string> {
   return canvas.toDataURL('image/jpeg', 0.84);
 }
 
-export function PersonModal({ mode, tree, anchorId, initialRelation, person, onClose, onSave }: PersonModalProps) {
+export function PersonModal({ mode, tree, anchorId, initialRelation, person, limitedProfile = false, onClose, onSave }: PersonModalProps) {
   const initialAnchor = tree.people.find((p) => p.id === (anchorId || tree.rootId));
   const defaultRelation: RelationKind =
     mode === 'edit' ? 'none' : initialRelation || (tree.people.length ? 'child' : 'none');
@@ -415,6 +416,7 @@ export function PersonModal({ mode, tree, anchorId, initialRelation, person, onC
         ) : (
           <>
             <div className="form-section">
+              {!limitedProfile && (
               <div className="avatar-edit-row">
                 <Avatar person={previewPerson} size={68} />
                 <div className="avatar-edit-controls">
@@ -450,6 +452,14 @@ export function PersonModal({ mode, tree, anchorId, initialRelation, person, onC
                   </div>
                 </div>
               </div>
+              )}
+
+              {limitedProfile && (
+                <div className="info-banner" style={{ marginBottom: 12 }}>
+                  Режим правки сведений: можно изменять имя, даты, места и биографию. Фото, цвет, связи и структура древа
+                  недоступны.
+                </div>
+              )}
 
               <div className="form-grid cols-3">
                 <div className="field">

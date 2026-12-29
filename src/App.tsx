@@ -151,7 +151,10 @@ export default function App() {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
   const [inviteToken, setInviteToken] = useState<string | null>(() => parseInviteTokenFromLocation());
-  const [inviteInfo, setInviteInfo] = useState<{ roomName: string; role?: 'editor' | 'viewer' } | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<{
+    roomName: string;
+    role?: 'editor' | 'textEditor' | 'viewer';
+  } | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [initialAuthError, setInitialAuthError] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get('auth_error'),
@@ -174,10 +177,14 @@ export default function App() {
   const myRole =
     activeRoom?.members.find((member) => member.id === user?.id)?.role ??
     (activeRoom && user && activeRoom.ownerId === user.id ? 'owner' : 'viewer');
-  const canEdit = myRole === 'owner' || myRole === 'editor';
-  const readOnly = !canEdit;
-  const canEditRef = useRef(canEdit);
-  canEditRef.current = canEdit;
+  const canEditStructure = myRole === 'owner' || myRole === 'editor';
+  const canEditText = canEditStructure || myRole === 'textEditor';
+  const readOnly = !canEditText;
+  const structureLocked = !canEditStructure;
+  const canEditTextRef = useRef(canEditText);
+  canEditTextRef.current = canEditText;
+  const canEditStructureRef = useRef(canEditStructure);
+  canEditStructureRef.current = canEditStructure;
 
   const layout = useMemo(
     () =>
@@ -258,7 +265,7 @@ export default function App() {
   const persistTree = useCallback(
     (nextTree: FamilyTreeData, action: string) => {
       const roomId = activeRoomIdRef.current;
-      if (!roomId || !canEditRef.current) return;
+      if (!roomId || !canEditTextRef.current) return;
       setSaveStatus('saving');
       const payload = { tree: nextTree, action, clientId: API_CLIENT_ID };
       saveChainRef.current = saveChainRef.current
@@ -291,7 +298,7 @@ export default function App() {
       hideDemoNotice = true,
       action = 'Изменение древа',
     ) => {
-      if (!canEditRef.current) {
+      if (!canEditTextRef.current) {
         pushToast('Режим только для чтения: изменения недоступны', 'info');
         return;
       }
@@ -310,7 +317,7 @@ export default function App() {
   );
 
   const undo = useCallback(() => {
-    if (!canEditRef.current) return;
+    if (!canEditTextRef.current) return;
     if (!past.length) return;
     const prev = past[past.length - 1];
     setPast(past.slice(0, -1));
@@ -325,7 +332,7 @@ export default function App() {
   }, [past, future, tree, pushToast, persistTree]);
 
   const redo = useCallback(() => {
-    if (!canEditRef.current) return;
+    if (!canEditTextRef.current) return;
     if (!future.length) return;
     const next = future[0];
     setFuture(future.slice(1));
@@ -524,13 +531,13 @@ export default function App() {
 
   // Close edit dialogs if this member loses edit rights (e.g. owner switched them to viewer).
   useEffect(() => {
-    if (canEdit) return;
+    if (canEditText) return;
     setPersonModal(null);
     setImportOpen(false);
     setConfirm(null);
     setRenaming(false);
     setDragPreview(null);
-  }, [canEdit]);
+  }, [canEditText]);
 
   // Track narrow viewport for drawer behavior.
   useEffect(() => {
@@ -637,8 +644,8 @@ export default function App() {
     async (personId: string, file: File) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
-      if (!canEditRef.current) {
-        pushToast('Режим только для чтения: загрузка вложений недоступна', 'info');
+      if (!canEditStructureRef.current) {
+        pushToast('Вложения может изменять только участник с полным доступом к редактированию', 'info');
         return;
       }
       if (file.size > 25 * 1024 * 1024) {
@@ -660,8 +667,8 @@ export default function App() {
     (personId: string, attachment: AttachmentMeta) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
-      if (!canEditRef.current) {
-        pushToast('Режим только для чтения: удаление вложений недоступно', 'info');
+      if (!canEditStructureRef.current) {
+        pushToast('Вложения может изменять только участник с полным доступом к редактированию', 'info');
         return;
       }
       setConfirm({
@@ -694,8 +701,8 @@ export default function App() {
     (entry: HistoryEntry) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
-      if (!canEditRef.current) {
-        pushToast('Режим только для чтения: откат версий недоступен', 'info');
+      if (!canEditStructureRef.current) {
+        pushToast('Откат версий доступен только участнику с полным доступом к редактированию', 'info');
         return;
       }
       setConfirm({
@@ -740,7 +747,7 @@ export default function App() {
   );
 
   const handleRelayout = useCallback(() => {
-    if (!canEditRef.current) return;
+    if (!canEditStructureRef.current) return;
     const current = treeRef.current;
     if (current.xOffsets && Object.keys(current.xOffsets).length) {
       const { xOffsets: _cleared, ...rest } = current;
@@ -762,7 +769,7 @@ export default function App() {
   const handleNodeMove = useCallback(
     (id: string, xOffset: number) => {
       setDragPreview(null);
-      if (!canEditRef.current) return;
+      if (!canEditStructureRef.current) return;
       const current = treeRef.current;
       if (!getPerson(current.people, id)) return;
       const previous = current.xOffsets?.[id] ?? 0;
@@ -796,16 +803,24 @@ export default function App() {
   );
 
   const openAddModal = useCallback((anchorId?: string, relation?: RelationKind) => {
+    if (!canEditStructureRef.current) {
+      pushToast('Добавлять людей может только участник с полным доступом к редактированию', 'info');
+      return;
+    }
     const resolvedAnchor = anchorId || undefined;
     setPersonModal({
       mode: 'add',
       anchorId: resolvedAnchor,
       initialRelation: relation,
     });
-  }, []);
+  }, [pushToast]);
 
   const handlePersonSave = useCallback(
     (payload: PersonModalSubmit) => {
+      if (!canEditTextRef.current) {
+        pushToast('Режим только для чтения: изменения недоступны', 'info');
+        return;
+      }
       const current = treeRef.current;
       if (personModal?.mode === 'edit' && personModal.personId) {
         const next = updatePersonInTree(current, personModal.personId, payload.draft);
@@ -813,6 +828,11 @@ export default function App() {
         commitTree(next, personModal.personId, true, `Обновлены сведения: ${label}`);
         setPersonModal(null);
         pushToast(`Сведения «${label}» обновлены`, 'success');
+        return;
+      }
+
+      if (!canEditStructureRef.current) {
+        pushToast('Добавлять людей может только участник с полным доступом к редактированию', 'info');
         return;
       }
 
@@ -832,6 +852,10 @@ export default function App() {
 
   const askDeletePerson = useCallback(
     (id: string) => {
+      if (!canEditStructureRef.current) {
+        pushToast('Удалять людей может только участник с полным доступом к редактированию', 'info');
+        return;
+      }
       const current = treeRef.current;
       const p = getPerson(current.people, id);
       if (!p) return;
@@ -863,6 +887,10 @@ export default function App() {
 
   const askUnlinkSpouse = useCallback(
     (personId: string, spouseId: string) => {
+      if (!canEditStructureRef.current) {
+        pushToast('Менять связи может только участник с полным доступом к редактированию', 'info');
+        return;
+      }
       const current = treeRef.current;
       const a = getPerson(current.people, personId);
       const b = getPerson(current.people, spouseId);
@@ -901,6 +929,10 @@ export default function App() {
 
   const askClearTree = useCallback(
     (customTitle?: string) => {
+      if (!canEditStructureRef.current) {
+        pushToast('Очистить древо может только участник с полным доступом к редактированию', 'info');
+        return;
+      }
       const count = treeRef.current.people.length;
       if (!count) {
         setShowDemoNotice(false);
@@ -931,6 +963,10 @@ export default function App() {
   );
 
   const loadDemo = useCallback(() => {
+    if (!canEditStructureRef.current) {
+      pushToast('Загрузить демо-древо может только участник с полным доступом к редактированию', 'info');
+      return;
+    }
     const apply = () => {
       const demo = createDemoTree();
       commitTree(demo, demo.rootId, true, 'Загружено демо-древо');
@@ -953,6 +989,10 @@ export default function App() {
 
   const handleImport = useCallback(
     (imported: FamilyTreeData, mode: 'replace' | 'merge', skipDuplicates: boolean, sourceName: string) => {
+      if (!canEditStructureRef.current) {
+        pushToast('Импорт доступен только участнику с полным доступом к редактированию', 'info');
+        return;
+      }
       if (mode === 'replace') {
         commitTree(
           imported,
@@ -977,6 +1017,10 @@ export default function App() {
 
   const handleSetRoot = useCallback(
     (id: string) => {
+      if (!canEditStructureRef.current) {
+        pushToast('Менять центр древа может только участник с полным доступом к редактированию', 'info');
+        return;
+      }
       const next = setRootInTree(treeRef.current, id);
       const p = getPerson(next.people, id);
       commitTree(next, id, false, `Центр древа: ${p ? displayName(p) : 'выбранный человек'}`);
@@ -1025,7 +1069,7 @@ export default function App() {
         e.preventDefault();
         setLeftOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 60);
-      } else if (!canEditRef.current) {
+      } else if (!canEditStructureRef.current) {
         return;
       } else if (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'т') {
         e.preventDefault();
@@ -1156,6 +1200,10 @@ export default function App() {
               <div className="save-status readonly">
                 <Lock size={11} /> Только чтение
               </div>
+            ) : structureLocked ? (
+              <div className="save-status limited" title="Можно редактировать сведения, но не структуру древа">
+                <Pencil size={11} /> Правка сведений
+              </div>
             ) : (
               <div className={`save-status ${saveStatus}`}>
                 {saveStatus === 'error' ? (
@@ -1207,7 +1255,7 @@ export default function App() {
             </button>
           </div>
 
-          {!readOnly && (
+          {!structureLocked && (
             <button type="button" className="btn btn-outline btn-header" onClick={() => setImportOpen(true)} title="Импорт JSON, GEDCOM или CSV">
               <Upload size={15} /> <span className="btn-header-label">Импорт</span>
             </button>
@@ -1215,7 +1263,7 @@ export default function App() {
           <button type="button" className="btn btn-cream btn-header" onClick={() => setExportOpen(true)} title="Экспорт в GEDCOM, JSON, CSV, PNG, SVG">
             <Download size={15} /> <span className="btn-header-label">Экспорт</span>
           </button>
-          {!readOnly && (
+          {!structureLocked && (
             <button
               type="button"
               className="btn btn-primary btn-header add-header-btn"
@@ -1266,7 +1314,7 @@ export default function App() {
                   <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); void quickDownloadJson(); }}>
                     <ShieldCheck size={15} /> Скачать быстрый JSON-бэкап
                   </button>
-                  {!readOnly && (
+                  {!structureLocked && (
                     <>
                       <div className="menu-sep" />
                       <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); loadDemo(); }}>
@@ -1348,6 +1396,7 @@ export default function App() {
             onClearTree={() => askClearTree()}
             onClose={() => setLeftOpen(false)}
             readOnly={readOnly}
+            structureLocked={structureLocked}
           />
         </div>
 
@@ -1370,6 +1419,7 @@ export default function App() {
               onNodeDragCancel={handleNodeDragCancel}
               attachmentCounts={attachmentCounts}
               readOnly={readOnly}
+              structureLocked={structureLocked}
             />
           ) : (
             <ListView
@@ -1384,6 +1434,7 @@ export default function App() {
               onDelete={askDeletePerson}
               onAdd={() => openAddModal(selectedId || tree.rootId || undefined)}
               readOnly={readOnly}
+              structureLocked={structureLocked}
             />
           )}
 
@@ -1456,11 +1507,14 @@ export default function App() {
             roomId={activeRoom.id}
             attachments={selectedPerson ? activeRoom.attachments?.[selectedPerson.id] || [] : []}
             readOnly={readOnly}
+            structureLocked={structureLocked}
             onUploadAttachment={
-              selectedPerson && !readOnly ? (file) => handleUploadAttachment(selectedPerson.id, file) : undefined
+              selectedPerson && !structureLocked
+                ? (file) => handleUploadAttachment(selectedPerson.id, file)
+                : undefined
             }
             onDeleteAttachment={
-              selectedPerson && !readOnly
+              selectedPerson && !structureLocked
                 ? (attachment) => handleDeleteAttachment(selectedPerson.id, attachment)
                 : undefined
             }
@@ -1475,6 +1529,7 @@ export default function App() {
           anchorId={personModal.anchorId}
           initialRelation={personModal.initialRelation}
           person={personModal.personId ? getPerson(tree.people, personModal.personId) : undefined}
+          limitedProfile={structureLocked}
           onClose={() => setPersonModal(null)}
           onSave={handlePersonSave}
         />
@@ -1517,7 +1572,7 @@ export default function App() {
         <HistoryModal
           roomId={activeRoom.id}
           version={activeRoom.version}
-          readOnly={readOnly}
+          readOnly={structureLocked}
           onClose={() => setHistoryOpen(false)}
           onRestore={handleRestoreHistory}
         />

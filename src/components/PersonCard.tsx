@@ -16,6 +16,7 @@ interface PersonCardProps {
   dragging?: boolean;
   attachmentCount?: number;
   readOnly?: boolean;
+  structureLocked?: boolean;
   onSelect: (id: string) => void;
   onAdd: (anchorId: string) => void;
   onEdit: (id: string) => void;
@@ -33,12 +34,14 @@ export const PersonCard = React.memo(function PersonCard({
   dragging = false,
   attachmentCount = 0,
   readOnly = false,
+  structureLocked = false,
   onSelect,
   onAdd,
   onEdit,
   onDragPointerDown,
 }: PersonCardProps) {
   const placeOrRole = person.birthPlace || person.occupation;
+  const noStructure = readOnly || structureLocked;
 
   return (
     <div
@@ -58,7 +61,7 @@ export const PersonCard = React.memo(function PersonCard({
           <span>{attachmentCount}</span>
         </span>
       )}
-      {!readOnly && (
+      {!noStructure && (
         <button
           type="button"
           className="card-quick-add"
@@ -78,7 +81,7 @@ export const PersonCard = React.memo(function PersonCard({
         role="button"
         tabIndex={0}
         aria-label={`${person.firstName} ${person.lastName}, ${formatLifeYears(person)}`}
-        onPointerDown={readOnly ? undefined : onDragPointerDown}
+        onPointerDown={noStructure ? undefined : onDragPointerDown}
         onClick={(e) => {
           e.stopPropagation();
           onSelect(person.id);

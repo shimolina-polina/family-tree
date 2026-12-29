@@ -22,6 +22,7 @@ interface TreeCanvasProps {
   onNodeDragCancel: () => void;
   attachmentCounts?: Record<string, number>;
   readOnly?: boolean;
+  structureLocked?: boolean;
 }
 
 interface NodeDragState {
@@ -57,7 +58,9 @@ export function TreeCanvas({
   onNodeDragCancel,
   attachmentCounts,
   readOnly = false,
+  structureLocked = false,
 }: TreeCanvasProps) {
+  const noStructure = readOnly || structureLocked;
   const viewportRef = useRef<HTMLDivElement>(null);
   const [transform, setTransformState] = useState<Transform>({ x: 0, y: 0, scale: 0.9 });
   const transformRef = useRef<Transform>(transform);
@@ -86,7 +89,7 @@ export function TreeCanvas({
 
   const handleNodeDragPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, id: string) => {
-      if (readOnly || e.button !== 0 || nodeDragRef.current) return;
+      if (noStructure || e.button !== 0 || nodeDragRef.current) return;
       const target = e.target as HTMLElement;
       if (target.closest('button')) return;
 
@@ -165,7 +168,7 @@ export function TreeCanvas({
       window.addEventListener('pointercancel', onCancel);
       window.addEventListener('blur', onWindowBlur);
     },
-    [readOnly, onNodeDragPreview, onNodeDragEnd, onNodeDragCancel],
+    [noStructure, onNodeDragPreview, onNodeDragEnd, onNodeDragCancel],
   );
 
   const handleCardSelect = useCallback(
@@ -546,6 +549,7 @@ export function TreeCanvas({
                   dragging={p.id === draggingNodeId}
                   attachmentCount={attachmentCounts?.[p.id] ?? 0}
                   readOnly={readOnly}
+                  structureLocked={structureLocked}
                   onSelect={handleCardSelect}
                   onAdd={onAddRelative}
                   onEdit={handleCardEdit}
@@ -563,8 +567,8 @@ export function TreeCanvas({
             <p>
               Начните с себя или любого близкого человека — затем добавляйте родителей, партнёров, детей, братьев и сестёр.
             </p>
-            {readOnly ? (
-              <p className="muted-note">В этой комнате пока нет людей. Режим только для чтения не позволяет добавлять записи.</p>
+            {noStructure ? (
+              <p className="muted-note">В этой комнате пока нет людей. Добавлять записи в вашем режиме доступа нельзя.</p>
             ) : (
               <div className="empty-tree-actions">
                 <button type="button" className="btn btn-primary" onClick={onAddFirst}>
@@ -586,7 +590,9 @@ export function TreeCanvas({
             <span>
               {readOnly
                 ? 'Режим только для чтения · фон — панорама · колесо — масштаб'
-                : 'Перетаскивайте карточки в пределах поколения · фон — панорама · колесо — масштаб · двойной клик — редактировать'}
+                : structureLocked
+                  ? 'Правка сведений · фон — панорама · колесо — масштаб · двойной клик — редактировать карточку'
+                  : 'Перетаскивайте карточки в пределах поколения · фон — панорама · колесо — масштаб · двойной клик — редактировать'}
             </span>
           </div>
           <div className="canvas-toolbar" role="toolbar" aria-label="Управление древом">
@@ -639,8 +645,8 @@ export function TreeCanvas({
               type="button"
               className="toolbar-btn toolbar-toggle"
               onClick={onRelayout}
-              disabled={readOnly}
-              title={readOnly ? 'Недоступно в режиме только для чтения' : 'Перестроить расположение узлов'}
+              disabled={noStructure}
+              title={noStructure ? 'Недоступно в вашем режиме доступа' : 'Перестроить расположение узлов'}
               aria-label="Перестроить расположение узлов"
             >
               <Shuffle size={15} />

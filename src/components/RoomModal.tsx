@@ -98,7 +98,11 @@ export function RoomModal({
       const res = await api.createInvite(room.id, inviteRole);
       onRoomUpdated(res.room);
       onToast(
-        inviteRole === 'viewer' ? 'Ссылка для просмотра создана' : 'Ссылка-приглашение создана',
+        inviteRole === 'viewer'
+          ? 'Ссылка для просмотра создана'
+          : inviteRole === 'textEditor'
+            ? 'Ссылка для правки сведений создана'
+            : 'Ссылка-приглашение создана',
         'success',
       );
     } catch (err) {
@@ -114,7 +118,14 @@ export function RoomModal({
     try {
       const res = await api.updateMemberRole(room.id, memberId, role);
       onRoomUpdated(res.room);
-      onToast(role === 'viewer' ? 'Участник переведён в режим только для чтения' : 'Участнику разрешено редактирование', 'success');
+      onToast(
+        role === 'viewer'
+          ? 'Участник переведён в режим только для чтения'
+          : role === 'textEditor'
+            ? 'Участник может редактировать только сведения'
+            : 'Участнику разрешено полное редактирование',
+        'success',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Не удалось изменить роль участника', 'error');
     } finally {
@@ -213,20 +224,32 @@ export function RoomModal({
                   <Crown size={11} /> владелец
                 </span>
               ) : (
-                <span className={`room-badge ${member.role === 'viewer' ? 'viewer' : 'editor'}`}>
-                  {member.role === 'viewer' ? 'только чтение' : 'редактирование'}
+                <span
+                  className={`room-badge ${
+                    member.role === 'viewer' ? 'viewer' : member.role === 'textEditor' ? 'text-editor' : 'editor'
+                  }`}
+                >
+                  {member.role === 'viewer'
+                    ? 'только чтение'
+                    : member.role === 'textEditor'
+                      ? 'правка сведений'
+                      : 'редактирование'}
                 </span>
               )}
               {member.provider === 'yandex' && <span className="room-badge">Яндекс ID</span>}
               {isOwner && member.id !== user.id && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm room-role-btn"
+                <select
+                  className="input input-sm room-role-select"
+                  value={member.role === 'viewer' ? 'viewer' : member.role === 'textEditor' ? 'textEditor' : 'editor'}
                   disabled={busy === `role:${member.id}`}
-                  onClick={() => void handleRoleChange(member.id, member.role === 'viewer' ? 'editor' : 'viewer')}
+                  onChange={(e) => void handleRoleChange(member.id, e.target.value as InviteRole)}
+                  aria-label={`Роль участника ${member.displayName}`}
+                  title="Изменить права участника"
                 >
-                  {member.role === 'viewer' ? 'Разрешить правки' : 'Сделать только чтение'}
-                </button>
+                  <option value="editor">Полное редактирование</option>
+                  <option value="textEditor">Правка сведений</option>
+                  <option value="viewer">Только чтение</option>
+                </select>
               )}
             </div>
           ))}
@@ -239,8 +262,10 @@ export function RoomModal({
             <div className="form-section-title">Приглашение по ссылке</div>
             <p className="room-hint">
               {canEdit
-                ? 'Выберите, сможет ли приглашённый редактировать древо или только просматривать его.'
-                : 'У вас режим только для чтения — создавать приглашения и вносить изменения нельзя.'}
+                ? 'Выберите права приглашённого: полное редактирование, правка только сведений существующих людей или только чтение.'
+                : myRole === 'textEditor'
+                  ? 'В режиме правки сведений нельзя создавать приглашения.'
+                  : 'У вас режим только для чтения — создавать приглашения и вносить изменения нельзя.'}
             </p>
           </div>
           {canEdit && (
@@ -251,7 +276,8 @@ export function RoomModal({
                 onChange={(e) => setInviteRole(e.target.value as InviteRole)}
                 aria-label="Права по ссылке-приглашению"
               >
-                <option value="editor">Можно редактировать</option>
+                <option value="editor">Полное редактирование</option>
+                <option value="textEditor">Правка сведений</option>
                 <option value="viewer">Только чтение</option>
               </select>
               <button
@@ -279,8 +305,16 @@ export function RoomModal({
                   <div className="room-invite-main">
                     <code className="room-invite-url">{url}</code>
                     <small>
-                      <span className={`room-badge ${invite.role === 'viewer' ? 'viewer' : 'editor'}`}>
-                        {invite.role === 'viewer' ? 'только чтение' : 'редактирование'}
+                      <span
+                        className={`room-badge ${
+                          invite.role === 'viewer' ? 'viewer' : invite.role === 'textEditor' ? 'text-editor' : 'editor'
+                        }`}
+                      >
+                        {invite.role === 'viewer'
+                          ? 'только чтение'
+                          : invite.role === 'textEditor'
+                            ? 'правка сведений'
+                            : 'редактирование'}
                       </span>{' '}
                       создал(а) {invite.createdByName} · {formatDate(invite.createdAt)}
                     </small>

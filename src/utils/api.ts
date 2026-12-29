@@ -14,8 +14,8 @@ export interface ServerUser {
   avatar?: string;
 }
 
-export type RoomRole = 'owner' | 'editor' | 'viewer';
-export type InviteRole = 'editor' | 'viewer';
+export type RoomRole = 'owner' | 'editor' | 'textEditor' | 'viewer';
+export type InviteRole = 'editor' | 'textEditor' | 'viewer';
 
 export interface RoomSummary {
   id: string;
@@ -171,6 +171,7 @@ export const api = {
     apiFetch<{ valid: true; roomName: string; role?: InviteRole }>(
       `/api/invites/${encodeURIComponent(token)}`,
     ),
+  // (role is one of editor / textEditor / viewer)
   acceptInvite: (token: string) =>
     apiFetch<{ room: RoomState }>(`/api/invites/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
 

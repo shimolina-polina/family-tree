@@ -21,6 +21,7 @@ interface LeftSidebarProps {
   onClearTree: () => void;
   onClose: () => void;
   readOnly?: boolean;
+  structureLocked?: boolean;
 }
 
 type FilterMode = 'all' | 'ancestors' | 'descendants';
@@ -35,7 +36,9 @@ export function LeftSidebar({
   onClearTree,
   onClose,
   readOnly = false,
+  structureLocked = false,
 }: LeftSidebarProps) {
+  const noStructure = readOnly || structureLocked;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
 
@@ -87,7 +90,7 @@ export function LeftSidebar({
             <span className="count-pill">{tree.people.length}</span>
           </div>
           <div className="sidebar-title-actions">
-            {!readOnly && (
+            {!noStructure && (
               <button type="button" className="icon-btn tiny" onClick={onAddPerson} title="Добавить человека" aria-label="Добавить человека">
                 <Plus size={16} />
               </button>
@@ -143,8 +146,8 @@ export function LeftSidebar({
           <div className="people-empty">
             {tree.people.length === 0 ? (
               <>
-                <p>{readOnly ? 'В древе пока нет людей.' : 'Пока здесь пусто.'}</p>
-                {!readOnly && (
+                <p>{noStructure ? 'В древе пока нет людей.' : 'Пока здесь пусто.'}</p>
+                {!noStructure && (
                   <button type="button" className="text-btn" onClick={onAddPerson}>
                     Добавить первого человека
                   </button>
@@ -209,13 +212,15 @@ export function LeftSidebar({
         <div className="privacy-note">
           <ShieldCheck size={17} />
           <p>
-            <strong>{readOnly ? 'Только чтение.' : 'Общая комната.'}</strong>{' '}
+            <strong>{readOnly ? 'Только чтение.' : structureLocked ? 'Правка сведений.' : 'Общая комната.'}</strong>{' '}
             {readOnly
               ? 'Древо доступно для просмотра, но вносить изменения нельзя.'
-              : 'Древо хранится на сервере и доступно участникам комнаты.'}
+              : structureLocked
+                ? 'Можно редактировать сведения людей, но нельзя добавлять или удалять людей и менять связи.'
+                : 'Древо хранится на сервере и доступно участникам комнаты.'}
           </p>
         </div>
-        {!readOnly && (
+        {!noStructure && (
           <div className="sidebar-footer-links">
             <button type="button" className="subtle-btn" onClick={onLoadDemo} title="Загрузить демонстрационное древо">
               <RotateCcw size={13} /> Пример

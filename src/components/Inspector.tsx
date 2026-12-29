@@ -42,6 +42,7 @@ interface InspectorProps {
   roomId?: string;
   attachments?: AttachmentMeta[];
   readOnly?: boolean;
+  structureLocked?: boolean;
   onUploadAttachment?: (file: File) => Promise<void>;
   onDeleteAttachment?: (attachment: AttachmentMeta) => void;
 }
@@ -88,6 +89,7 @@ export function Inspector({
   roomId,
   attachments = [],
   readOnly = false,
+  structureLocked = false,
   onUploadAttachment,
   onDeleteAttachment,
 }: InspectorProps) {
@@ -170,18 +172,23 @@ export function Inspector({
           </div>
         </div>
 
-        {readOnly && (
+        {readOnly ? (
           <div className="inspector-readonly-banner">
             <Lock size={14} />
             <span>Режим только для чтения: можно просматривать сведения и скачивать вложения, но не изменять древо.</span>
           </div>
-        )}
+        ) : structureLocked ? (
+          <div className="inspector-readonly-banner">
+            <Pencil size={14} />
+            <span>Режим правки сведений: можно исправлять текст и даты в карточках, но нельзя добавлять или удалять людей и менять связи.</span>
+          </div>
+        ) : null}
 
         {!readOnly && (
         <div className="inspector-actions-block">
           <div className="row-2">
             <button type="button" className="btn btn-primary btn-sm" onClick={() => onEdit(person.id)}>
-              <Pencil size={14} /> Изменить
+              <Pencil size={14} /> {structureLocked ? 'Изменить сведения' : 'Изменить'}
             </button>
             <button
               type="button"
@@ -192,6 +199,8 @@ export function Inspector({
             </button>
           </div>
 
+          {!structureLocked && (
+          <>
           <div className="quick-relatives-label">Добавить родственника к выбранному человеку:</div>
           <div className="quick-relatives-grid">
             <button type="button" className="quick-rel-btn" onClick={() => onAddRelative(person.id, 'child')}>
@@ -211,6 +220,8 @@ export function Inspector({
               <span>Брат / сестра</span>
             </button>
           </div>
+          </>
+          )}
         </div>
         )}
 
@@ -278,7 +289,7 @@ export function Inspector({
               <Paperclip size={13} /> Вложения
               {attachments.length > 0 && <span className="attachments-count">{attachments.length}</span>}
             </h4>
-            {!readOnly && onUploadAttachment && (
+            {!structureLocked && onUploadAttachment && (
               <>
                 <input
                   ref={attachmentInputRef}
@@ -352,7 +363,7 @@ export function Inspector({
                           <Download size={14} />
                         </a>
                       )}
-                      {!readOnly && onDeleteAttachment && (
+                      {!structureLocked && onDeleteAttachment && (
                         <button
                           type="button"
                           className="icon-btn tiny danger-ghost"
@@ -370,8 +381,8 @@ export function Inspector({
             </div>
           )}
           <p className="attachments-hint">
-            {readOnly
-              ? 'Вложения видны всем участникам комнаты; в режиме только для чтения их можно просматривать и скачивать.'
+            {readOnly || structureLocked
+              ? 'Вложения видны всем участникам комнаты; в вашем режиме доступа их можно просматривать и скачивать.'
               : 'Можно прикреплять фото, сканы документов и другие файлы до 25 МБ. Вложения видны всем участникам комнаты.'}
           </p>
         </div>
@@ -384,14 +395,14 @@ export function Inspector({
             people={spouses}
             onSelect={onSelectRelative}
             emptyText="Не указаны"
-            onRemove={(spouseId) => onUnlinkSpouse(person.id, spouseId)}
+            onRemove={structureLocked ? undefined : (spouseId) => onUnlinkSpouse(person.id, spouseId)}
             removeTitle="Убрать супружество"
           />
           <RelationGroup title="Дети" people={children} onSelect={onSelectRelative} emptyText="Нет в древе" />
           <RelationGroup title="Братья и сёстры" people={uniqueSiblings} onSelect={onSelectRelative} emptyText="Не указаны" />
         </div>
 
-        {!readOnly && !isRoot && (
+        {!structureLocked && !isRoot && (
           <div className="inspector-section">
             <button type="button" className="btn btn-soft full-width" onClick={() => onSetRoot(person.id)}>
               <Crosshair size={15} /> Сделать центром древа
@@ -400,7 +411,7 @@ export function Inspector({
           </div>
         )}
 
-        {!readOnly && (
+        {!structureLocked && (
           <div className="inspector-danger-zone">
             <button type="button" className="danger-text-btn" onClick={() => onDelete(person.id)}>
               <Trash2 size={14} /> Удалить из древа
