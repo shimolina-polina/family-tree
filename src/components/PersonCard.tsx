@@ -15,6 +15,7 @@ interface PersonCardProps {
   inLineage?: boolean;
   dragging?: boolean;
   attachmentCount?: number;
+  readOnly?: boolean;
   onSelect: (id: string) => void;
   onAdd: (anchorId: string) => void;
   onEdit: (id: string) => void;
@@ -31,6 +32,7 @@ export const PersonCard = React.memo(function PersonCard({
   inLineage = false,
   dragging = false,
   attachmentCount = 0,
+  readOnly = false,
   onSelect,
   onAdd,
   onEdit,
@@ -56,32 +58,34 @@ export const PersonCard = React.memo(function PersonCard({
           <span>{attachmentCount}</span>
         </span>
       )}
-      <button
-        type="button"
-        className="card-quick-add"
-        onClick={(e) => {
-          e.stopPropagation();
-          onAdd(person.id);
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
-        title="Добавить родственника"
-        aria-label={`Добавить родственника к ${person.firstName} ${person.lastName}`}
-      >
-        <Plus size={15} strokeWidth={2.5} />
-      </button>
+      {!readOnly && (
+        <button
+          type="button"
+          className="card-quick-add"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAdd(person.id);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          title="Добавить родственника"
+          aria-label={`Добавить родственника к ${person.firstName} ${person.lastName}`}
+        >
+          <Plus size={15} strokeWidth={2.5} />
+        </button>
+      )}
       <div
         className="person-card-body"
         role="button"
         tabIndex={0}
         aria-label={`${person.firstName} ${person.lastName}, ${formatLifeYears(person)}`}
-        onPointerDown={onDragPointerDown}
+        onPointerDown={readOnly ? undefined : onDragPointerDown}
         onClick={(e) => {
           e.stopPropagation();
           onSelect(person.id);
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          onEdit(person.id);
+          if (!readOnly) onEdit(person.id);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {

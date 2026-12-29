@@ -21,6 +21,7 @@ interface TreeCanvasProps {
   onNodeDragEnd: (id: string, xOffset: number) => void;
   onNodeDragCancel: () => void;
   attachmentCounts?: Record<string, number>;
+  readOnly?: boolean;
 }
 
 interface NodeDragState {
@@ -55,6 +56,7 @@ export function TreeCanvas({
   onNodeDragEnd,
   onNodeDragCancel,
   attachmentCounts,
+  readOnly = false,
 }: TreeCanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [transform, setTransformState] = useState<Transform>({ x: 0, y: 0, scale: 0.9 });
@@ -84,7 +86,7 @@ export function TreeCanvas({
 
   const handleNodeDragPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, id: string) => {
-      if (e.button !== 0 || nodeDragRef.current) return;
+      if (readOnly || e.button !== 0 || nodeDragRef.current) return;
       const target = e.target as HTMLElement;
       if (target.closest('button')) return;
 
@@ -163,7 +165,7 @@ export function TreeCanvas({
       window.addEventListener('pointercancel', onCancel);
       window.addEventListener('blur', onWindowBlur);
     },
-    [onNodeDragPreview, onNodeDragEnd, onNodeDragCancel],
+    [readOnly, onNodeDragPreview, onNodeDragEnd, onNodeDragCancel],
   );
 
   const handleCardSelect = useCallback(
@@ -543,6 +545,7 @@ export function TreeCanvas({
                   inLineage={Boolean(lineageIds?.has(p.id))}
                   dragging={p.id === draggingNodeId}
                   attachmentCount={attachmentCounts?.[p.id] ?? 0}
+                  readOnly={readOnly}
                   onSelect={handleCardSelect}
                   onAdd={onAddRelative}
                   onEdit={handleCardEdit}
@@ -560,14 +563,18 @@ export function TreeCanvas({
             <p>
               Начните с себя или любого близкого человека — затем добавляйте родителей, партнёров, детей, братьев и сестёр.
             </p>
-            <div className="empty-tree-actions">
-              <button type="button" className="btn btn-primary" onClick={onAddFirst}>
-                <Plus size={17} /> Добавить первого человека
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={onLoadDemo}>
-                <Sparkles size={16} /> Загрузить пример
-              </button>
-            </div>
+            {readOnly ? (
+              <p className="muted-note">В этой комнате пока нет людей. Режим только для чтения не позволяет добавлять записи.</p>
+            ) : (
+              <div className="empty-tree-actions">
+                <button type="button" className="btn btn-primary" onClick={onAddFirst}>
+                  <Plus size={17} /> Добавить первого человека
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={onLoadDemo}>
+                  <Sparkles size={16} /> Загрузить пример
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -576,7 +583,11 @@ export function TreeCanvas({
         <>
           <div className="canvas-hint">
             <MousePointerClick size={13} />
-            <span>Перетаскивайте карточки в пределах поколения · фон — панорама · колесо — масштаб · двойной клик — редактировать</span>
+            <span>
+              {readOnly
+                ? 'Режим только для чтения · фон — панорама · колесо — масштаб'
+                : 'Перетаскивайте карточки в пределах поколения · фон — панорама · колесо — масштаб · двойной клик — редактировать'}
+            </span>
           </div>
           <div className="canvas-toolbar" role="toolbar" aria-label="Управление древом">
             <button type="button" className="toolbar-btn" onClick={() => zoomBy(1 / 1.2)} title="Уменьшить" aria-label="Уменьшить масштаб">
@@ -628,7 +639,8 @@ export function TreeCanvas({
               type="button"
               className="toolbar-btn toolbar-toggle"
               onClick={onRelayout}
-              title="Перестроить расположение узлов"
+              disabled={readOnly}
+              title={readOnly ? 'Недоступно в режиме только для чтения' : 'Перестроить расположение узлов'}
               aria-label="Перестроить расположение узлов"
             >
               <Shuffle size={15} />

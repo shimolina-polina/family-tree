@@ -14,19 +14,27 @@ export interface ServerUser {
   avatar?: string;
 }
 
+export type RoomRole = 'owner' | 'editor' | 'viewer';
+export type InviteRole = 'editor' | 'viewer';
+
 export interface RoomSummary {
   id: string;
   name: string;
   ownerId: string;
-  role: 'owner' | 'member';
+  role: RoomRole;
   memberCount: number;
   version: number;
   updatedAt: string;
   updatedByName: string;
 }
 
+export interface RoomMember extends ServerUser {
+  role: RoomRole;
+}
+
 export interface RoomInvite {
   token: string;
+  role: InviteRole;
   createdBy: string;
   createdByName: string;
   createdAt: string;
@@ -50,7 +58,7 @@ export interface RoomState {
   currentHistoryId: string;
   tree: FamilyTreeData;
   attachments: Record<string, AttachmentMeta[]>;
-  members: ServerUser[];
+  members: RoomMember[];
   invites: RoomInvite[];
   createdAt: string;
   updatedAt: string;
@@ -144,17 +152,25 @@ export const api = {
       { method: 'POST', body: { clientId } },
     ),
 
-  createInvite: (roomId: string) =>
+  createInvite: (roomId: string, role: InviteRole = 'editor') =>
     apiFetch<{ invite: RoomInvite; room: RoomState }>(`/api/rooms/${encodeURIComponent(roomId)}/invites`, {
       method: 'POST',
+      body: { role },
     }),
+  updateMemberRole: (roomId: string, userId: string, role: InviteRole) =>
+    apiFetch<{ room: RoomState }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'PATCH', body: { role } },
+    ),
   revokeInvite: (roomId: string, token: string) =>
     apiFetch<{ room: RoomState }>(
       `/api/rooms/${encodeURIComponent(roomId)}/invites/${encodeURIComponent(token)}`,
       { method: 'DELETE' },
     ),
   getInviteInfo: (token: string) =>
-    apiFetch<{ valid: true; roomName: string }>(`/api/invites/${encodeURIComponent(token)}`),
+    apiFetch<{ valid: true; roomName: string; role?: InviteRole }>(
+      `/api/invites/${encodeURIComponent(token)}`,
+    ),
   acceptInvite: (token: string) =>
     apiFetch<{ room: RoomState }>(`/api/invites/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
 

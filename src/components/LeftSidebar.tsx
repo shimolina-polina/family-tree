@@ -20,6 +20,7 @@ interface LeftSidebarProps {
   onLoadDemo: () => void;
   onClearTree: () => void;
   onClose: () => void;
+  readOnly?: boolean;
 }
 
 type FilterMode = 'all' | 'ancestors' | 'descendants';
@@ -33,6 +34,7 @@ export function LeftSidebar({
   onLoadDemo,
   onClearTree,
   onClose,
+  readOnly = false,
 }: LeftSidebarProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
@@ -85,9 +87,11 @@ export function LeftSidebar({
             <span className="count-pill">{tree.people.length}</span>
           </div>
           <div className="sidebar-title-actions">
-            <button type="button" className="icon-btn tiny" onClick={onAddPerson} title="Добавить человека" aria-label="Добавить человека">
-              <Plus size={16} />
-            </button>
+            {!readOnly && (
+              <button type="button" className="icon-btn tiny" onClick={onAddPerson} title="Добавить человека" aria-label="Добавить человека">
+                <Plus size={16} />
+              </button>
+            )}
             <button type="button" className="icon-btn tiny sidebar-close-btn" onClick={onClose} title="Скрыть панель" aria-label="Скрыть панель людей">
               <PanelLeftClose size={16} />
             </button>
@@ -139,10 +143,12 @@ export function LeftSidebar({
           <div className="people-empty">
             {tree.people.length === 0 ? (
               <>
-                <p>Пока здесь пусто.</p>
-                <button type="button" className="text-btn" onClick={onAddPerson}>
-                  Добавить первого человека
-                </button>
+                <p>{readOnly ? 'В древе пока нет людей.' : 'Пока здесь пусто.'}</p>
+                {!readOnly && (
+                  <button type="button" className="text-btn" onClick={onAddPerson}>
+                    Добавить первого человека
+                  </button>
+                )}
               </>
             ) : (
               <>
@@ -203,17 +209,22 @@ export function LeftSidebar({
         <div className="privacy-note">
           <ShieldCheck size={17} />
           <p>
-            <strong>Только у вас.</strong> Данные сохраняются в браузере и не отправляются на сервер.
+            <strong>{readOnly ? 'Только чтение.' : 'Общая комната.'}</strong>{' '}
+            {readOnly
+              ? 'Древо доступно для просмотра, но вносить изменения нельзя.'
+              : 'Древо хранится на сервере и доступно участникам комнаты.'}
           </p>
         </div>
-        <div className="sidebar-footer-links">
-          <button type="button" className="subtle-btn" onClick={onLoadDemo} title="Загрузить демонстрационное древо">
-            <RotateCcw size={13} /> Пример
-          </button>
-          <button type="button" className="subtle-btn danger-hover" onClick={onClearTree} title="Удалить всех людей из древа">
-            <Trash2 size={13} /> Очистить
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="sidebar-footer-links">
+            <button type="button" className="subtle-btn" onClick={onLoadDemo} title="Загрузить демонстрационное древо">
+              <RotateCcw size={13} /> Пример
+            </button>
+            <button type="button" className="subtle-btn danger-hover" onClick={onClearTree} title="Удалить всех людей из древа">
+              <Trash2 size={13} /> Очистить
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

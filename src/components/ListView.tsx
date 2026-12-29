@@ -20,11 +20,12 @@ interface ListViewProps {
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
   onAdd: () => void;
+  readOnly?: boolean;
 }
 
 type SortMode = 'generation' | 'surname' | 'birth';
 
-export function ListView({ tree, selectedId, onSelect, onShowInTree, onEdit, onDelete, onAdd }: ListViewProps) {
+export function ListView({ tree, selectedId, onSelect, onShowInTree, onEdit, onDelete, onAdd, readOnly = false }: ListViewProps) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortMode>('generation');
   const generations = useMemo(() => computeGenerations(tree), [tree]);
@@ -58,9 +59,11 @@ export function ListView({ tree, selectedId, onSelect, onShowInTree, onEdit, onD
           <h2 className="list-view-title">Список людей</h2>
           <p className="list-view-subtitle">Все записи древа «{tree.name}» — удобно для проверки дат и связей.</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={onAdd}>
-          <Plus size={16} /> Добавить человека
-        </button>
+        {!readOnly && (
+          <button type="button" className="btn btn-primary" onClick={onAdd}>
+            <Plus size={16} /> Добавить человека
+          </button>
+        )}
       </div>
 
       <div className="list-controls">
@@ -147,24 +150,28 @@ export function ListView({ tree, selectedId, onSelect, onShowInTree, onEdit, onD
                         >
                           <Crosshair size={15} />
                         </button>
-                        <button
-                          type="button"
-                          className="icon-btn tiny"
-                          onClick={() => onEdit(p.id)}
-                          title="Редактировать"
-                          aria-label={`Редактировать ${displayName(p)}`}
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn tiny danger-hover"
-                          onClick={() => onDelete(p.id)}
-                          title="Удалить"
-                          aria-label={`Удалить ${displayName(p)}`}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {!readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              className="icon-btn tiny"
+                              onClick={() => onEdit(p.id)}
+                              title="Редактировать"
+                              aria-label={`Редактировать ${displayName(p)}`}
+                            >
+                              <Pencil size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn tiny danger-hover"
+                              onClick={() => onDelete(p.id)}
+                              title="Удалить"
+                              aria-label={`Удалить ${displayName(p)}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

@@ -7,6 +7,7 @@ import { ModalShell } from './ModalShell';
 interface HistoryModalProps {
   roomId: string;
   version: number;
+  readOnly?: boolean;
   onClose: () => void;
   onRestore: (entry: HistoryEntry) => void;
 }
@@ -33,7 +34,7 @@ function formatDateTime(iso: string): string {
   });
 }
 
-export function HistoryModal({ roomId, version, onClose, onRestore }: HistoryModalProps) {
+export function HistoryModal({ roomId, version, readOnly = false, onClose, onRestore }: HistoryModalProps) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +64,11 @@ export function HistoryModal({ roomId, version, onClose, onRestore }: HistoryMod
       width={720}
       onClose={onClose}
     >
+      {readOnly && (
+        <div className="info-banner history-readonly-banner">
+          Режим только для чтения: историю можно просматривать, но откатывать версии нельзя.
+        </div>
+      )}
       {loading ? (
         <div className="history-state">Загружаем историю…</div>
       ) : error ? (
@@ -89,6 +95,8 @@ export function HistoryModal({ roomId, version, onClose, onRestore }: HistoryMod
               </div>
               {entry.isCurrent ? (
                 <span className="room-badge current">текущая</span>
+              ) : readOnly ? (
+                <span className="room-badge">просмотр</span>
               ) : (
                 <button
                   type="button"

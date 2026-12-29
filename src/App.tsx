@@ -25,6 +25,7 @@ import {
   History,
   Loader2,
   LogOut,
+  Lock,
 } from 'lucide-react';
 import { FamilyTreeData, RelationKind } from './types';
 import { createDemoTree, createEmptyTree } from './data/demo';
@@ -150,7 +151,7 @@ export default function App() {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
   const [inviteToken, setInviteToken] = useState<string | null>(() => parseInviteTokenFromLocation());
-  const [inviteInfo, setInviteInfo] = useState<{ roomName: string } | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<{ roomName: string; role?: 'editor' | 'viewer' } | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [initialAuthError, setInitialAuthError] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get('auth_error'),
@@ -169,6 +170,14 @@ export default function App() {
   const bootstrappedForRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastIdRef = useRef(1);
+
+  const myRole =
+    activeRoom?.members.find((member) => member.id === user?.id)?.role ??
+    (activeRoom && user && activeRoom.ownerId === user.id ? 'owner' : 'viewer');
+  const canEdit = myRole === 'owner' || myRole === 'editor';
+  const readOnly = !canEdit;
+  const canEditRef = useRef(canEdit);
+  canEditRef.current = canEdit;
 
   const layout = useMemo(
     () =>
@@ -211,7 +220,9 @@ export default function App() {
               updatedAt: room.updatedAt,
               updatedByName: room.updatedByName,
               memberCount: room.members.length,
-              role: room.ownerId === userRef.current?.id ? 'owner' : 'member',
+              role:
+                room.members.find((member) => member.id === userRef.current?.id)?.role ??
+                (room.ownerId === userRef.current?.id ? 'owner' : 'viewer'),
             }
           : summary,
       ),
@@ -247,7 +258,7 @@ export default function App() {
   const persistTree = useCallback(
     (nextTree: FamilyTreeData, action: string) => {
       const roomId = activeRoomIdRef.current;
-      if (!roomId) return;
+      if (!roomId || !canEditRef.current) return;
       setSaveStatus('saving');
       const payload = { tree: nextTree, action, clientId: API_CLIENT_ID };
       saveChainRef.current = saveChainRef.current
@@ -280,6 +291,10 @@ export default function App() {
       hideDemoNotice = true,
       action = 'Изменение древа',
     ) => {
+      if (!canEditRef.current) {
+        pushToast('Режим только для чтения: изменения недоступны', 'info');
+        return;
+      }
       setPast((p) => [...p.slice(-59), treeRef.current]);
       setFuture([]);
       treeRef.current = nextTree;
@@ -291,10 +306,11 @@ export default function App() {
       if (hideDemoNotice) setShowDemoNotice(false);
       persistTree(nextTree, action);
     },
-    [persistTree],
+    [persistTree, pushToast],
   );
 
   const undo = useCallback(() => {
+    if (!canEditRef.current) return;
     if (!past.length) return;
     const prev = past[past.length - 1];
     setPast(past.slice(0, -1));
@@ -309,6 +325,7 @@ export default function App() {
   }, [past, future, tree, pushToast, persistTree]);
 
   const redo = useCallback(() => {
+    if (!canEditRef.current) return;
     if (!future.length) return;
     const next = future[0];
     setFuture(future.slice(1));
@@ -454,7 +471,7 @@ export default function App() {
     api
       .getInviteInfo(inviteToken)
       .then((res) => {
-        if (!cancelled) setInviteInfo({ roomName: res.roomName });
+        if (!cancelled) setInviteInfo({ roomName: res.roomName, role: res.role });
       })
       .catch((err) => {
         if (!cancelled) {
@@ -504,6 +521,16 @@ export default function App() {
       es.close();
     };
   }, [activeRoom?.id, user, applyRemoteRoom]);
+
+  // Close edit dialogs if this member loses edit rights (e.g. owner switched them to viewer).
+  useEffect(() => {
+    if (canEdit) return;
+    setPersonModal(null);
+    setImportOpen(false);
+    setConfirm(null);
+    setRenaming(false);
+    setDragPreview(null);
+  }, [canEdit]);
 
   // Track narrow viewport for drawer behavior.
   useEffect(() => {
@@ -610,6 +637,10 @@ export default function App() {
     async (personId: string, file: File) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
+      if (!canEditRef.current) {
+        pushToast('Режим только для чтения: загрузка вложений недоступна', 'info');
+        return;
+      }
       if (file.size > 25 * 1024 * 1024) {
         pushToast('Файл больше 25 МБ — уменьшите его размер и попробуйте снова', 'error');
         return;
@@ -629,6 +660,10 @@ export default function App() {
     (personId: string, attachment: AttachmentMeta) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
+      if (!canEditRef.current) {
+        pushToast('Режим только для чтения: удаление вложений недоступно', 'info');
+        return;
+      }
       setConfirm({
         title: `Удалить вложение «${attachment.name}»?`,
         description: (
@@ -659,6 +694,10 @@ export default function App() {
     (entry: HistoryEntry) => {
       const roomId = activeRoomIdRef.current;
       if (!roomId) return;
+      if (!canEditRef.current) {
+        pushToast('Режим только для чтения: откат версий недоступен', 'info');
+        return;
+      }
       setConfirm({
         title: `Откатиться к версии ${entry.version}?`,
         description: (
@@ -701,6 +740,7 @@ export default function App() {
   );
 
   const handleRelayout = useCallback(() => {
+    if (!canEditRef.current) return;
     const current = treeRef.current;
     if (current.xOffsets && Object.keys(current.xOffsets).length) {
       const { xOffsets: _cleared, ...rest } = current;
@@ -722,6 +762,7 @@ export default function App() {
   const handleNodeMove = useCallback(
     (id: string, xOffset: number) => {
       setDragPreview(null);
+      if (!canEditRef.current) return;
       const current = treeRef.current;
       if (!getPerson(current.people, id)) return;
       const previous = current.xOffsets?.[id] ?? 0;
@@ -984,6 +1025,8 @@ export default function App() {
         e.preventDefault();
         setLeftOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 60);
+      } else if (!canEditRef.current) {
+        return;
       } else if (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'т') {
         e.preventDefault();
         openAddModal(selectedIdRef.current || treeRef.current.rootId || undefined);
@@ -1098,26 +1141,38 @@ export default function App() {
                 aria-label="Название семейного древа"
               />
             ) : (
-              <button type="button" className="tree-title-btn" onClick={startRename} title="Нажмите, чтобы переименовать древо">
+              <button
+                type="button"
+                className="tree-title-btn"
+                onClick={readOnly ? undefined : startRename}
+                disabled={readOnly}
+                title={readOnly ? 'Режим только для чтения' : 'Нажмите, чтобы переименовать древо'}
+              >
                 <span className="tree-title-text">{tree.name}</span>
-                <Pencil size={12} className="tree-title-pencil" />
+                {!readOnly && <Pencil size={12} className="tree-title-pencil" />}
               </button>
             )}
-            <div className={`save-status ${saveStatus}`}>
-              {saveStatus === 'error' ? (
-                <>
-                  <AlertCircle size={11} /> Не удалось сохранить на сервере
-                </>
-              ) : saveStatus === 'saving' ? (
-                <>
-                  <span className="save-dot pulsing" /> Сохраняем…
-                </>
-              ) : (
-                <>
-                  <span className="save-dot" /> Сохранено на сервере
-                </>
-              )}
-            </div>
+            {readOnly ? (
+              <div className="save-status readonly">
+                <Lock size={11} /> Только чтение
+              </div>
+            ) : (
+              <div className={`save-status ${saveStatus}`}>
+                {saveStatus === 'error' ? (
+                  <>
+                    <AlertCircle size={11} /> Не удалось сохранить на сервере
+                  </>
+                ) : saveStatus === 'saving' ? (
+                  <>
+                    <span className="save-dot pulsing" /> Сохраняем…
+                  </>
+                ) : (
+                  <>
+                    <span className="save-dot" /> Сохранено на сервере
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1144,28 +1199,32 @@ export default function App() {
 
         <div className="topbar-actions">
           <div className="undo-group">
-            <button type="button" className="icon-btn" onClick={undo} disabled={!past.length} title="Отменить (Ctrl/⌘+Z)" aria-label="Отменить действие">
+            <button type="button" className="icon-btn" onClick={undo} disabled={readOnly || !past.length} title="Отменить (Ctrl/⌘+Z)" aria-label="Отменить действие">
               <Undo2 size={17} />
             </button>
-            <button type="button" className="icon-btn" onClick={redo} disabled={!future.length} title="Повторить (Ctrl/⌘+Shift+Z)" aria-label="Повторить действие">
+            <button type="button" className="icon-btn" onClick={redo} disabled={readOnly || !future.length} title="Повторить (Ctrl/⌘+Shift+Z)" aria-label="Повторить действие">
               <Redo2 size={17} />
             </button>
           </div>
 
-          <button type="button" className="btn btn-outline btn-header" onClick={() => setImportOpen(true)} title="Импорт JSON, GEDCOM или CSV">
-            <Upload size={15} /> <span className="btn-header-label">Импорт</span>
-          </button>
+          {!readOnly && (
+            <button type="button" className="btn btn-outline btn-header" onClick={() => setImportOpen(true)} title="Импорт JSON, GEDCOM или CSV">
+              <Upload size={15} /> <span className="btn-header-label">Импорт</span>
+            </button>
+          )}
           <button type="button" className="btn btn-cream btn-header" onClick={() => setExportOpen(true)} title="Экспорт в GEDCOM, JSON, CSV, PNG, SVG">
             <Download size={15} /> <span className="btn-header-label">Экспорт</span>
           </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-header add-header-btn"
-            onClick={() => openAddModal(selectedId || tree.rootId || undefined)}
-            title="Добавить человека (N)"
-          >
-            <Plus size={17} strokeWidth={2.5} /> <span>Добавить</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              className="btn btn-primary btn-header add-header-btn"
+              onClick={() => openAddModal(selectedId || tree.rootId || undefined)}
+              title="Добавить человека (N)"
+            >
+              <Plus size={17} strokeWidth={2.5} /> <span>Добавить</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1207,13 +1266,17 @@ export default function App() {
                   <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); void quickDownloadJson(); }}>
                     <ShieldCheck size={15} /> Скачать быстрый JSON-бэкап
                   </button>
-                  <div className="menu-sep" />
-                  <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); loadDemo(); }}>
-                    <Sparkles size={15} /> Загрузить демо-древо
-                  </button>
-                  <button type="button" className="menu-item danger" role="menuitem" onClick={() => { setSettingsOpen(false); askClearTree(); }}>
-                    <Trash2 size={15} /> Очистить древо
-                  </button>
+                  {!readOnly && (
+                    <>
+                      <div className="menu-sep" />
+                      <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); loadDemo(); }}>
+                        <Sparkles size={15} /> Загрузить демо-древо
+                      </button>
+                      <button type="button" className="menu-item danger" role="menuitem" onClick={() => { setSettingsOpen(false); askClearTree(); }}>
+                        <Trash2 size={15} /> Очистить древо
+                      </button>
+                    </>
+                  )}
                   <div className="menu-sep" />
                   <div className="menu-user-info">
                     <span className="menu-user-avatar" style={{ background: user.color }}>
@@ -1284,6 +1347,7 @@ export default function App() {
             onLoadDemo={loadDemo}
             onClearTree={() => askClearTree()}
             onClose={() => setLeftOpen(false)}
+            readOnly={readOnly}
           />
         </div>
 
@@ -1305,6 +1369,7 @@ export default function App() {
               onNodeDragEnd={handleNodeMove}
               onNodeDragCancel={handleNodeDragCancel}
               attachmentCounts={attachmentCounts}
+              readOnly={readOnly}
             />
           ) : (
             <ListView
@@ -1318,6 +1383,7 @@ export default function App() {
               onEdit={(id) => setPersonModal({ mode: 'edit', personId: id })}
               onDelete={askDeletePerson}
               onAdd={() => openAddModal(selectedId || tree.rootId || undefined)}
+              readOnly={readOnly}
             />
           )}
 
@@ -1389,11 +1455,14 @@ export default function App() {
             }}
             roomId={activeRoom.id}
             attachments={selectedPerson ? activeRoom.attachments?.[selectedPerson.id] || [] : []}
+            readOnly={readOnly}
             onUploadAttachment={
-              selectedPerson ? (file) => handleUploadAttachment(selectedPerson.id, file) : undefined
+              selectedPerson && !readOnly ? (file) => handleUploadAttachment(selectedPerson.id, file) : undefined
             }
             onDeleteAttachment={
-              selectedPerson ? (attachment) => handleDeleteAttachment(selectedPerson.id, attachment) : undefined
+              selectedPerson && !readOnly
+                ? (attachment) => handleDeleteAttachment(selectedPerson.id, attachment)
+                : undefined
             }
           />
         </div>
@@ -1448,6 +1517,7 @@ export default function App() {
         <HistoryModal
           roomId={activeRoom.id}
           version={activeRoom.version}
+          readOnly={readOnly}
           onClose={() => setHistoryOpen(false)}
           onRestore={handleRestoreHistory}
         />

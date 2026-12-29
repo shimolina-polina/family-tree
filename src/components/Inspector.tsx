@@ -21,6 +21,7 @@ import {
   Download,
   FileText,
   Loader2,
+  Lock,
 } from 'lucide-react';
 import { FamilyTreeData, Person, RelationKind } from '../types';
 import { extractYear, fullName, formatLifeYears, genderLabel, getChildren, getSiblings, getSpouses, kinshipToRoot } from '../utils/relationships';
@@ -40,6 +41,7 @@ interface InspectorProps {
   onFocus: (id: string) => void;
   roomId?: string;
   attachments?: AttachmentMeta[];
+  readOnly?: boolean;
   onUploadAttachment?: (file: File) => Promise<void>;
   onDeleteAttachment?: (attachment: AttachmentMeta) => void;
 }
@@ -85,6 +87,7 @@ export function Inspector({
   onFocus,
   roomId,
   attachments = [],
+  readOnly = false,
   onUploadAttachment,
   onDeleteAttachment,
 }: InspectorProps) {
@@ -167,6 +170,14 @@ export function Inspector({
           </div>
         </div>
 
+        {readOnly && (
+          <div className="inspector-readonly-banner">
+            <Lock size={14} />
+            <span>Режим только для чтения: можно просматривать сведения и скачивать вложения, но не изменять древо.</span>
+          </div>
+        )}
+
+        {!readOnly && (
         <div className="inspector-actions-block">
           <div className="row-2">
             <button type="button" className="btn btn-primary btn-sm" onClick={() => onEdit(person.id)}>
@@ -201,6 +212,7 @@ export function Inspector({
             </button>
           </div>
         </div>
+        )}
 
         <div className="inspector-section">
           <h4 className="section-caption">Сведения</h4>
@@ -266,7 +278,7 @@ export function Inspector({
               <Paperclip size={13} /> Вложения
               {attachments.length > 0 && <span className="attachments-count">{attachments.length}</span>}
             </h4>
-            {onUploadAttachment && (
+            {!readOnly && onUploadAttachment && (
               <>
                 <input
                   ref={attachmentInputRef}
@@ -340,7 +352,7 @@ export function Inspector({
                           <Download size={14} />
                         </a>
                       )}
-                      {onDeleteAttachment && (
+                      {!readOnly && onDeleteAttachment && (
                         <button
                           type="button"
                           className="icon-btn tiny danger-ghost"
@@ -358,7 +370,9 @@ export function Inspector({
             </div>
           )}
           <p className="attachments-hint">
-            Можно прикреплять фото, сканы документов и другие файлы до 25 МБ. Вложения видны всем участникам комнаты.
+            {readOnly
+              ? 'Вложения видны всем участникам комнаты; в режиме только для чтения их можно просматривать и скачивать.'
+              : 'Можно прикреплять фото, сканы документов и другие файлы до 25 МБ. Вложения видны всем участникам комнаты.'}
           </p>
         </div>
 
@@ -377,7 +391,7 @@ export function Inspector({
           <RelationGroup title="Братья и сёстры" people={uniqueSiblings} onSelect={onSelectRelative} emptyText="Не указаны" />
         </div>
 
-        {!isRoot && (
+        {!readOnly && !isRoot && (
           <div className="inspector-section">
             <button type="button" className="btn btn-soft full-width" onClick={() => onSetRoot(person.id)}>
               <Crosshair size={15} /> Сделать центром древа
@@ -386,12 +400,14 @@ export function Inspector({
           </div>
         )}
 
-        <div className="inspector-danger-zone">
-          <button type="button" className="danger-text-btn" onClick={() => onDelete(person.id)}>
-            <Trash2 size={14} /> Удалить из древа
-          </button>
-          <span className="delete-note">Остальные родственники сохранятся</span>
-        </div>
+        {!readOnly && (
+          <div className="inspector-danger-zone">
+            <button type="button" className="danger-text-btn" onClick={() => onDelete(person.id)}>
+              <Trash2 size={14} /> Удалить из древа
+            </button>
+            <span className="delete-note">Остальные родственники сохранятся</span>
+          </div>
+        )}
       </div>
     </aside>
   );

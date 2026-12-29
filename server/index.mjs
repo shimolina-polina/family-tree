@@ -66,6 +66,17 @@ function loadDb() {
 const db = loadDb();
 Object.values(db.rooms).forEach((room) => {
   if (!room.attachments || typeof room.attachments !== 'object') room.attachments = {};
+  if (!room.memberRoles || typeof room.memberRoles !== 'object') room.memberRoles = {};
+  if (room.ownerId) room.memberRoles[room.ownerId] = 'owner';
+  room.memberIds.forEach((memberId) => {
+    if (memberId === room.ownerId) return;
+    if (!['owner', 'editor', 'viewer'].includes(room.memberRoles[memberId])) {
+      room.memberRoles[memberId] = 'editor';
+    }
+  });
+});
+Object.values(db.invites).forEach((invite) => {
+  if (invite.role !== 'viewer') invite.role = 'editor';
 });
 
 function saveDb() {
@@ -142,12 +153,26 @@ function requireRoomMember(room, user) {
   }
 }
 
+function roleOf(room, userId) {
+  if (room.ownerId === userId) return 'owner';
+  const role = room.memberRoles?.[userId];
+  return role === 'viewer' ? 'viewer' : 'editor';
+}
+
+function ensureCanEdit(room, user) {
+  const role = roleOf(room, user.id);
+  if (role === 'viewer') {
+    throw new HttpError(403, 'Режим только для чтения: у вас нет прав на изменение древа');
+  }
+  return role;
+}
+
 function roomSummary(room, user) {
   return {
     id: room.id,
     name: room.name,
     ownerId: room.ownerId,
-    role: room.ownerId === user.id ? 'owner' : 'member',
+    role: roleOf(room, user.id),
     memberCount: room.memberIds.length,
     version: room.version,
     updatedAt: room.updatedAt,
@@ -159,12 +184,13 @@ function roomForClient(room) {
   const members = room.memberIds
     .map((id) => db.users[id])
     .filter(Boolean)
-    .map(publicUser);
+    .map((user) => ({ ...publicUser(user), role: roleOf(room, user.id) }));
   const invites = Object.values(db.invites)
     .filter((inv) => inv.roomId === room.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((inv) => ({
       token: inv.token,
+      role: inv.role === 'viewer' ? 'viewer' : 'editor',
       createdBy: inv.createdBy,
       createdByName: inv.createdByName,
       createdAt: inv.createdAt,
@@ -809,7 +835,11 @@ async function handleApi(req, res, url) {
     const invite = db.invites[token];
     const room = invite ? db.rooms[invite.roomId] : null;
     if (!invite || !room) throw new HttpError(404, 'Приглашение не найдено или отозвано');
-    sendJson(res, 200, { valid: true, roomName: room.name });
+    sendJson(res, 200, {
+      valid: true,
+      roomName: room.name,
+      role: invite.role === 'viewer' ? 'viewer' : 'editor',
+    });
     return;
   }
 
@@ -820,8 +850,21 @@ async function handleApi(req, res, url) {
     const invite = db.invites[token];
     const room = invite ? db.rooms[invite.roomId] : null;
     if (!invite || !room) throw new HttpError(404, 'Приглашение не найдено или отозвано');
+    const inviteRole = invite.role === 'viewer' ? 'viewer' : 'editor';
     if (!room.memberIds.includes(user.id)) {
       room.memberIds.push(user.id);
+      if (!room.memberRoles || typeof room.memberRoles !== 'object') room.memberRoles = {};
+      room.memberRoles[user.id] = inviteRole;
+      saveDb();
+      broadcastRoom(room);
+    } else if (
+      inviteRole === 'editor' &&
+      room.ownerId !== user.id &&
+      roleOf(room, user.id) === 'viewer'
+    ) {
+      // An editor invite upgrades an existing read-only member, but a viewer invite never downgrades an editor.
+      if (!room.memberRoles || typeof room.memberRoles !== 'object') room.memberRoles = {};
+      room.memberRoles[user.id] = 'editor';
       saveDb();
       broadcastRoom(room);
     }
@@ -856,6 +899,7 @@ async function handleApi(req, res, url) {
       name: tree.name,
       ownerId: user.id,
       memberIds: [user.id],
+      memberRoles: { [user.id]: 'owner' },
       tree: cloneJson(tree),
       attachments: {},
       version: 1,
@@ -921,6 +965,23 @@ async function handleApi(req, res, url) {
     const user = getAuthUserOrThrow(req);
     requireRoomMember(room, user);
 
+    // PATCH /api/rooms/:roomId/members/:userId — owner changes a member's role (editor/viewer)
+    if (method === 'PATCH' && sub === 'members' && segments.length === 5) {
+      if (room.ownerId !== user.id) throw new HttpError(403, 'Менять роли участников может только владелец комнаты');
+      const memberId = segments[4];
+      if (memberId === room.ownerId) throw new HttpError(400, 'Нельзя изменить роль владельца комнаты');
+      if (!room.memberIds.includes(memberId)) throw new HttpError(404, 'Участник не найден');
+      const body = await readJson(req);
+      const nextRole = body.role === 'viewer' ? 'viewer' : body.role === 'editor' ? 'editor' : null;
+      if (!nextRole) throw new HttpError(400, 'Роль должна быть editor или viewer');
+      if (!room.memberRoles || typeof room.memberRoles !== 'object') room.memberRoles = {};
+      room.memberRoles[memberId] = nextRole;
+      saveDb();
+      broadcastRoom(room);
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
+
     // GET /api/rooms/:roomId/attachments/:attachmentId
     if (method === 'GET' && sub === 'attachments' && segments.length === 5) {
       const attachmentId = segments[4];
@@ -946,6 +1007,7 @@ async function handleApi(req, res, url) {
 
     // POST /api/rooms/:roomId/people/:personId/attachments
     if (method === 'POST' && sub === 'people' && segments.length === 6 && segments[5] === 'attachments') {
+      ensureCanEdit(room, user);
       const personId = segments[4];
       const personExists =
         Array.isArray(room.tree.people) && room.tree.people.some((p) => p && p.id === personId);
@@ -985,6 +1047,7 @@ async function handleApi(req, res, url) {
       segments.length === 7 &&
       segments[5] === 'attachments'
     ) {
+      ensureCanEdit(room, user);
       const personId = segments[4];
       const attachmentId = segments[6];
       const list = room.attachments?.[personId];
@@ -1008,6 +1071,7 @@ async function handleApi(req, res, url) {
 
     // PUT /api/rooms/:roomId/tree
     if (method === 'PUT' && sub === 'tree') {
+      ensureCanEdit(room, user);
       const body = await readJson(req);
       const nextTree = sanitizeTree(body.tree);
       const action =
@@ -1034,6 +1098,7 @@ async function handleApi(req, res, url) {
 
     // POST /api/rooms/:roomId/history/:historyId/restore
     if (method === 'POST' && sub === 'history' && segments.length === 6 && segments[5] === 'restore') {
+      ensureCanEdit(room, user);
       const historyId = segments[4];
       const entry = room.history.find((h) => h.id === historyId);
       if (!entry) throw new HttpError(404, 'Версия не найдена в истории');
@@ -1051,10 +1116,14 @@ async function handleApi(req, res, url) {
 
     // POST /api/rooms/:roomId/invites
     if (method === 'POST' && sub === 'invites' && segments.length === 4) {
+      ensureCanEdit(room, user);
+      const body = await readJson(req).catch(() => ({}));
+      const role = body.role === 'viewer' ? 'viewer' : 'editor';
       const token = crypto.randomBytes(18).toString('base64url');
       db.invites[token] = {
         token,
         roomId: room.id,
+        role,
         createdBy: user.id,
         createdByName: user.displayName,
         createdAt: nowIso(),
@@ -1067,6 +1136,7 @@ async function handleApi(req, res, url) {
 
     // DELETE /api/rooms/:roomId/invites/:token
     if (method === 'DELETE' && sub === 'invites' && segments.length === 5) {
+      ensureCanEdit(room, user);
       const token = segments[4];
       const invite = db.invites[token];
       if (!invite || invite.roomId !== room.id) throw new HttpError(404, 'Приглашение не найдено');

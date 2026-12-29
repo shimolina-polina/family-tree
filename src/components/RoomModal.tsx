@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { createEmptyTree } from '../data/demo';
-import { api, RoomState, RoomSummary, ServerUser } from '../utils/api';
+import { api, InviteRole, RoomState, RoomSummary, ServerUser } from '../utils/api';
 import { colorForId } from '../types';
 import { initialsOf } from '../utils/relationships';
 import { ModalShell } from './ModalShell';
@@ -74,6 +74,11 @@ export function RoomModal({
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [inviteRole, setInviteRole] = useState<InviteRole>('editor');
+
+  const myRole = room.members.find((member) => member.id === user.id)?.role ?? 'viewer';
+  const canEdit = myRole === 'owner' || myRole === 'editor';
+  const isOwner = myRole === 'owner';
 
   const handleCopy = async (key: string, text: string) => {
     const ok = await copyToClipboard(text);
@@ -90,11 +95,28 @@ export function RoomModal({
     if (busy) return;
     setBusy('invite');
     try {
-      const res = await api.createInvite(room.id);
+      const res = await api.createInvite(room.id, inviteRole);
       onRoomUpdated(res.room);
-      onToast('Ссылка-приглашение создана', 'success');
+      onToast(
+        inviteRole === 'viewer' ? 'Ссылка для просмотра создана' : 'Ссылка-приглашение создана',
+        'success',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Не удалось создать приглашение', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRoleChange = async (memberId: string, role: InviteRole) => {
+    if (busy) return;
+    setBusy(`role:${memberId}`);
+    try {
+      const res = await api.updateMemberRole(room.id, memberId, role);
+      onRoomUpdated(res.room);
+      onToast(role === 'viewer' ? 'Участник переведён в режим только для чтения' : 'Участнику разрешено редактирование', 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Не удалось изменить роль участника', 'error');
     } finally {
       setBusy(null);
     }
@@ -186,12 +208,26 @@ export function RoomModal({
                 {member.displayName}
                 {member.id === user.id ? ' (вы)' : ''}
               </span>
-              {member.id === room.ownerId && (
+              {member.id === room.ownerId ? (
                 <span className="room-badge owner" title="Создатель комнаты">
                   <Crown size={11} /> владелец
                 </span>
+              ) : (
+                <span className={`room-badge ${member.role === 'viewer' ? 'viewer' : 'editor'}`}>
+                  {member.role === 'viewer' ? 'только чтение' : 'редактирование'}
+                </span>
               )}
               {member.provider === 'yandex' && <span className="room-badge">Яндекс ID</span>}
+              {isOwner && member.id !== user.id && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm room-role-btn"
+                  disabled={busy === `role:${member.id}`}
+                  onClick={() => void handleRoleChange(member.id, member.role === 'viewer' ? 'editor' : 'viewer')}
+                >
+                  {member.role === 'viewer' ? 'Разрешить правки' : 'Сделать только чтение'}
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -202,17 +238,32 @@ export function RoomModal({
           <div>
             <div className="form-section-title">Приглашение по ссылке</div>
             <p className="room-hint">
-              Любой, кто перейдёт по ссылке и войдёт в аккаунт, станет участником комнаты и сможет редактировать древо.
+              {canEdit
+                ? 'Выберите, сможет ли приглашённый редактировать древо или только просматривать его.'
+                : 'У вас режим только для чтения — создавать приглашения и вносить изменения нельзя.'}
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={handleCreateInvite}
-            disabled={busy === 'invite'}
-          >
-            <UserPlus size={15} /> {busy === 'invite' ? 'Создаём…' : 'Создать ссылку'}
-          </button>
+          {canEdit && (
+            <div className="room-invite-controls">
+              <select
+                className="input input-sm room-invite-role-select"
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as InviteRole)}
+                aria-label="Права по ссылке-приглашению"
+              >
+                <option value="editor">Можно редактировать</option>
+                <option value="viewer">Только чтение</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleCreateInvite}
+                disabled={busy === 'invite'}
+              >
+                <UserPlus size={15} /> {busy === 'invite' ? 'Создаём…' : 'Создать ссылку'}
+              </button>
+            </div>
+          )}
         </div>
 
         {room.invites.length === 0 ? (
@@ -228,6 +279,9 @@ export function RoomModal({
                   <div className="room-invite-main">
                     <code className="room-invite-url">{url}</code>
                     <small>
+                      <span className={`room-badge ${invite.role === 'viewer' ? 'viewer' : 'editor'}`}>
+                        {invite.role === 'viewer' ? 'только чтение' : 'редактирование'}
+                      </span>{' '}
                       создал(а) {invite.createdByName} · {formatDate(invite.createdAt)}
                     </small>
                   </div>
@@ -240,16 +294,18 @@ export function RoomModal({
                   >
                     {copiedKey === key ? <Check size={16} /> : <Copy size={16} />}
                   </button>
-                  <button
-                    type="button"
-                    className="icon-btn danger-ghost"
-                    title="Отозвать приглашение"
-                    aria-label="Отозвать приглашение"
-                    disabled={busy === `revoke:${invite.token}`}
-                    onClick={() => void handleRevokeInvite(invite.token)}
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="icon-btn danger-ghost"
+                      title="Отозвать приглашение"
+                      aria-label="Отозвать приглашение"
+                      disabled={busy === `revoke:${invite.token}`}
+                      onClick={() => void handleRevokeInvite(invite.token)}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </div>
               );
             })}

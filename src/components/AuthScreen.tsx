@@ -6,7 +6,7 @@ import { BrandMark } from './BrandMark';
 interface AuthScreenProps {
   yandexEnabled: boolean;
   inviteToken: string | null;
-  inviteInfo: { roomName: string } | null;
+  inviteInfo: { roomName: string; role?: 'editor' | 'viewer' } | null;
   inviteError: string | null;
   initialError: string | null;
   onAuthenticated: (user: ServerUser) => void;
@@ -131,8 +131,9 @@ export function AuthScreen({
                 <span>{inviteError}</span>
               ) : inviteInfo ? (
                 <span>
-                  Вас приглашают в древо <strong>«{inviteInfo.roomName}»</strong>. Войдите или создайте аккаунт, чтобы
-                  присоединиться.
+                  Вас приглашают в древо <strong>«{inviteInfo.roomName}»</strong>
+                  {inviteInfo.role === 'viewer' ? ' с доступом «только чтение»' : ''}. Войдите или создайте аккаунт,
+                  чтобы присоединиться.
                 </span>
               ) : (
                 <span>Проверяем ссылку-приглашение…</span>
