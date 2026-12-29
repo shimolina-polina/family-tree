@@ -1387,17 +1387,6 @@ export default function App() {
                   <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); void quickDownloadJson(); }}>
                     <ShieldCheck size={15} /> Скачать быстрый JSON-бэкап
                   </button>
-                  {!structureLocked && (
-                    <>
-                      <div className="menu-sep" />
-                      <button type="button" className="menu-item" role="menuitem" onClick={() => { setSettingsOpen(false); loadDemo(); }}>
-                        <Sparkles size={15} /> Загрузить демо-древо
-                      </button>
-                      <button type="button" className="menu-item danger" role="menuitem" onClick={() => { setSettingsOpen(false); askClearTree(); }}>
-                        <Trash2 size={15} /> Очистить древо
-                      </button>
-                    </>
-                  )}
                   <div className="menu-sep" />
                   <div className="menu-user-info">
                     <span className="menu-user-avatar" style={{ background: user.color }}>
@@ -1465,8 +1454,6 @@ export default function App() {
               if (isNarrow) setLeftOpen(false);
               openAddModal(selectedId || tree.rootId || undefined);
             }}
-            onLoadDemo={loadDemo}
-            onClearTree={() => askClearTree()}
             onClose={() => setLeftOpen(false)}
             readOnly={readOnly}
             structureLocked={structureLocked}
@@ -1485,7 +1472,6 @@ export default function App() {
               onAddRelative={(anchorId) => openAddModal(anchorId)}
               onEdit={(id) => setPersonModal({ mode: 'edit', personId: id })}
               onAddFirst={() => openAddModal(undefined, 'none')}
-              onLoadDemo={loadDemo}
               onRelayout={handleRelayout}
               onNodeDragPreview={handleNodeDragPreview}
               onNodeDragEnd={handleNodeMove}

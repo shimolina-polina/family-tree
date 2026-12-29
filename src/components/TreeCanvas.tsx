@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, GitBranch, Minus, Plus, Maximize, Sprout, Sparkles, MousePointerClick, Shuffle } from 'lucide-react';
+import { Crosshair, GitBranch, Minus, Plus, Maximize, Sprout, Shuffle } from 'lucide-react';
 import { FamilyTreeData } from '../types';
 import { CARD_H, CARD_W, TreeLayout, childConnectorPath, heartPathSvg, horizontalConnectorPath } from './canvasPaths';
 import { generationLabel, getChildren, getPerson, getSpouses } from '../utils/relationships';
@@ -15,7 +15,6 @@ interface TreeCanvasProps {
   onAddRelative: (anchorId: string) => void;
   onEdit: (id: string) => void;
   onAddFirst: () => void;
-  onLoadDemo: () => void;
   onRelayout: () => void;
   onNodeDragPreview: (id: string, xOffset: number) => void;
   onNodeDragEnd: (id: string, xOffset: number) => void;
@@ -51,7 +50,6 @@ export function TreeCanvas({
   onAddRelative,
   onEdit,
   onAddFirst,
-  onLoadDemo,
   onRelayout,
   onNodeDragPreview,
   onNodeDragEnd,
@@ -574,9 +572,6 @@ export function TreeCanvas({
                 <button type="button" className="btn btn-primary" onClick={onAddFirst}>
                   <Plus size={17} /> Добавить первого человека
                 </button>
-                <button type="button" className="btn btn-secondary" onClick={onLoadDemo}>
-                  <Sparkles size={16} /> Загрузить пример
-                </button>
               </div>
             )}
           </div>
@@ -585,16 +580,6 @@ export function TreeCanvas({
 
       {tree.people.length > 0 && (
         <>
-          <div className="canvas-hint">
-            <MousePointerClick size={13} />
-            <span>
-              {readOnly
-                ? 'Режим только для чтения · фон — панорама · колесо — масштаб'
-                : structureLocked
-                  ? 'Правка сведений · фон — панорама · колесо — масштаб · двойной клик — редактировать карточку'
-                  : 'Перетаскивайте карточки в пределах поколения · фон — панорама · колесо — масштаб · двойной клик — редактировать'}
-            </span>
-          </div>
           <div className="canvas-toolbar" role="toolbar" aria-label="Управление древом">
             <button type="button" className="toolbar-btn" onClick={() => zoomBy(1 / 1.2)} title="Уменьшить" aria-label="Уменьшить масштаб">
               <Minus size={16} />

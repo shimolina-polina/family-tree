@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Search, X, Plus, ShieldCheck, RotateCcw, Trash2, Users, PanelLeftClose } from 'lucide-react';
+import { Search, X, Plus, ShieldCheck, Users, PanelLeftClose } from 'lucide-react';
 import { FamilyTreeData } from '../types';
 import {
   computeGenerations,
@@ -17,8 +17,6 @@ interface LeftSidebarProps {
   searchInputRef: React.MutableRefObject<HTMLInputElement | null>;
   onSelect: (id: string, focus: boolean) => void;
   onAddPerson: () => void;
-  onLoadDemo: () => void;
-  onClearTree: () => void;
   onClose: () => void;
   readOnly?: boolean;
   structureLocked?: boolean;
@@ -32,8 +30,6 @@ export function LeftSidebar({
   searchInputRef,
   onSelect,
   onAddPerson,
-  onLoadDemo,
-  onClearTree,
   onClose,
   readOnly = false,
   structureLocked = false,
@@ -220,16 +216,6 @@ export function LeftSidebar({
                 : 'Древо хранится на сервере и доступно участникам комнаты.'}
           </p>
         </div>
-        {!noStructure && (
-          <div className="sidebar-footer-links">
-            <button type="button" className="subtle-btn" onClick={onLoadDemo} title="Загрузить демонстрационное древо">
-              <RotateCcw size={13} /> Пример
-            </button>
-            <button type="button" className="subtle-btn danger-hover" onClick={onClearTree} title="Удалить всех людей из древа">
-              <Trash2 size={13} /> Очистить
-            </button>
-          </div>
-        )}
       </div>
     </aside>
   );
