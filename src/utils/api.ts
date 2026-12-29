@@ -162,6 +162,11 @@ export const api = {
       `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
       { method: 'PATCH', body: { role } },
     ),
+  removeMember: (roomId: string, userId: string) =>
+    apiFetch<{ room: RoomState }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
   revokeInvite: (roomId: string, token: string) =>
     apiFetch<{ room: RoomState }>(
       `/api/rooms/${encodeURIComponent(roomId)}/invites/${encodeURIComponent(token)}`,

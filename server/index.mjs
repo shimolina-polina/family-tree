@@ -347,7 +347,7 @@ function recordRoomVersion(room, tree, author, action) {
 
 // ---------- SSE ----------
 
-/** @type {Map<string, Set<http.ServerResponse>>} */
+/** @type {Map<string, Set<{ res: http.ServerResponse, userId: string }>>} */
 const roomClients = new Map();
 
 function sendRoomEvent(res, room, clientId = null) {
@@ -361,14 +361,30 @@ function sendRoomEvent(res, room, clientId = null) {
 function broadcastRoom(room, clientId = null) {
   const clients = roomClients.get(room.id);
   if (!clients) return;
-  clients.forEach((res) => sendRoomEvent(res, room, clientId));
+  clients.forEach((client) => sendRoomEvent(client.res, room, clientId));
+}
+
+function disconnectMember(roomId, userId) {
+  const clients = roomClients.get(roomId);
+  if (!clients) return;
+  Array.from(clients).forEach((client) => {
+    if (client.userId !== userId) return;
+    try {
+      client.res.write(`event: member-removed\ndata: ${JSON.stringify({ roomId })}\n\n`);
+      client.res.end();
+    } catch {
+      // ignore
+    }
+    clients.delete(client);
+  });
+  if (!clients.size) roomClients.delete(roomId);
 }
 
 setInterval(() => {
   roomClients.forEach((clients) => {
-    clients.forEach((res) => {
+    clients.forEach((client) => {
       try {
-        res.write(': ping\n\n');
+        client.res.write(': ping\n\n');
       } catch {
         // ignore
       }
@@ -668,6 +684,20 @@ async function handleApi(req, res, url) {
 
       // GET /api/admin/rooms/:roomId
       if (method === 'GET' && !sub) {
+        sendJson(res, 200, { room: roomForClient(room) });
+        return;
+      }
+
+      // DELETE /api/admin/rooms/:roomId/members/:userId
+      if (method === 'DELETE' && sub === 'members' && segments.length === 6) {
+        const memberId = segments[5];
+        if (memberId === room.ownerId) throw new HttpError(400, 'Нельзя удалить владельца комнаты');
+        if (!room.memberIds.includes(memberId)) throw new HttpError(404, 'Участник не найден');
+        room.memberIds = room.memberIds.filter((id) => id !== memberId);
+        if (room.memberRoles) delete room.memberRoles[memberId];
+        saveDb();
+        disconnectMember(room.id, memberId);
+        broadcastRoom(room);
         sendJson(res, 200, { room: roomForClient(room) });
         return;
       }
@@ -1005,11 +1035,12 @@ async function handleApi(req, res, url) {
         set = new Set();
         roomClients.set(roomId, set);
       }
-      set.add(res);
+      const client = { res, userId: user.id };
+      set.add(client);
       const cleanup = () => {
         const current = roomClients.get(roomId);
         if (!current) return;
-        current.delete(res);
+        current.delete(client);
         if (!current.size) roomClients.delete(roomId);
       };
       req.on('close', cleanup);
@@ -1039,6 +1070,23 @@ async function handleApi(req, res, url) {
       if (!room.memberRoles || typeof room.memberRoles !== 'object') room.memberRoles = {};
       room.memberRoles[memberId] = nextRole;
       saveDb();
+      broadcastRoom(room);
+      sendJson(res, 200, { room: roomForClient(room) });
+      return;
+    }
+
+    // DELETE /api/rooms/:roomId/members/:userId — owner removes a participant from the room
+    if (method === 'DELETE' && sub === 'members' && segments.length === 5) {
+      if (room.ownerId !== user.id) {
+        throw new HttpError(403, 'Удалять участников может только владелец комнаты');
+      }
+      const memberId = segments[4];
+      if (memberId === room.ownerId) throw new HttpError(400, 'Нельзя удалить владельца комнаты');
+      if (!room.memberIds.includes(memberId)) throw new HttpError(404, 'Участник не найден');
+      room.memberIds = room.memberIds.filter((id) => id !== memberId);
+      if (room.memberRoles) delete room.memberRoles[memberId];
+      saveDb();
+      disconnectMember(room.id, memberId);
       broadcastRoom(room);
       sendJson(res, 200, { room: roomForClient(room) });
       return;

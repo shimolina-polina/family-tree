@@ -160,7 +160,7 @@ interface AdminRoomState {
   ownerId: string;
   version: number;
   tree: FamilyTreeData;
-  members: Array<{ id: string; displayName: string; login: string }>;
+  members: Array<{ id: string; displayName: string; login: string; role?: string }>;
   invites: Array<{ token: string }>;
   updatedAt: string;
   updatedByName: string;
@@ -330,6 +330,9 @@ function helpText(): string {
 
   set-root --room <...> (--id <id> | --match <ФИО>) [--action "текст"]
       Сделать человека центром древа.
+
+  remove-member --room <...> --user <id|логин|имя>
+      Удалить участника из комнаты (только владелец комнаты или админ-токен).
 
   replace-tree --room <...> --file <tree.json> [--action "текст"]
       Полностью заменить древо комнаты (JSON FamilyTreeData).
@@ -559,6 +562,34 @@ async function main(): Promise<void> {
         author: saved.historyEntry?.authorName || 'AI-помощник',
       },
       `Готово: ${fullName(person, true)} [${person.id}] — центр древа · v${saved.room.version}`,
+    );
+    return;
+  }
+
+  if (command === 'remove-member') {
+    const room = await resolveRoom(opt('room'));
+    const query = requiredOpt('user') || requiredOpt('id') || requiredOpt('match');
+    const member = resolveFromList(
+      room.members,
+      (m) => `${m.displayName} ${m.login}`,
+      (m) => m.id,
+      query,
+      'Участник',
+    );
+    if (member.id === room.ownerId) throw new Error('Нельзя удалить владельца комнаты');
+    const saved = await apiFetch<{ room: AdminRoomState }>(
+      `/api/admin/rooms/${encodeURIComponent(room.id)}/members/${encodeURIComponent(member.id)}`,
+      { method: 'DELETE' },
+    );
+    print(
+      {
+        ok: true,
+        roomId: room.id,
+        removedUserId: member.id,
+        removedName: member.displayName,
+        members: saved.room.members.map((m) => ({ id: m.id, name: m.displayName, login: m.login, role: m.role })),
+      },
+      `Готово: ${member.displayName} (${member.login}) удалён(а) из комнаты «${room.name}»`,
     );
     return;
   }

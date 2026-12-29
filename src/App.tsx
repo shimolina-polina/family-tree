@@ -47,6 +47,7 @@ import {
   API_CLIENT_ID,
   AttachmentMeta,
   HistoryEntry,
+  RoomMember,
   RoomState,
   RoomSummary,
   ServerUser,
@@ -522,12 +523,51 @@ export default function App() {
         // Ignore malformed events; EventSource will reconnect on errors.
       }
     };
+    const onRemoved = (event: Event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as { roomId?: string };
+        if (data?.roomId !== roomId || activeRoomIdRef.current !== roomId) return;
+        pushToast('Вас удалили из комнаты — доступ закрыт', 'error');
+        setRoomModalOpen(false);
+        setHistoryOpen(false);
+        setPersonModal(null);
+        setExportOpen(false);
+        setImportOpen(false);
+        setConfirm(null);
+        setSettingsOpen(false);
+        setActiveRoom(null);
+        activeRoomIdRef.current = null;
+        serverVersionRef.current = 0;
+        setRooms((prev) => prev.filter((item) => item.id !== roomId));
+        setBooting(true);
+        void (async () => {
+          try {
+            let list = (await api.listRooms()).rooms;
+            if (!list.length) {
+              const initial = createDemoTree();
+              const created = await api.createRoom({ name: initial.name, tree: initial });
+              list = [created.summary];
+            }
+            setRooms(list);
+            await openRoom(list[0].id);
+          } catch (err) {
+            pushToast(err instanceof Error ? err.message : 'Не удалось открыть другую комнату', 'error');
+          } finally {
+            setBooting(false);
+          }
+        })();
+      } catch {
+        // Ignore malformed events.
+      }
+    };
     es.addEventListener('room-update', onUpdate);
+    es.addEventListener('member-removed', onRemoved);
     return () => {
       es.removeEventListener('room-update', onUpdate);
+      es.removeEventListener('member-removed', onRemoved);
       es.close();
     };
-  }, [activeRoom?.id, user, applyRemoteRoom]);
+  }, [activeRoom?.id, user, applyRemoteRoom, openRoom, pushToast]);
 
   // Close edit dialogs if this member loses edit rights (e.g. owner switched them to viewer).
   useEffect(() => {
@@ -689,6 +729,39 @@ export default function App() {
               pushToast('Вложение удалено', 'info');
             } catch (err) {
               pushToast(err instanceof Error ? err.message : 'Не удалось удалить вложение', 'error');
+            }
+          })();
+        },
+      });
+    },
+    [mergeRoomMeta, pushToast],
+  );
+
+  const handleRemoveMember = useCallback(
+    (roomId: string, member: RoomMember) => {
+      setConfirm({
+        title: `Удалить участника ${member.displayName}?`,
+        description: (
+          <div>
+            <p>
+              <strong>{member.displayName}</strong> потеряет доступ к комнате и больше не сможет просматривать и
+              редактировать это древо.
+            </p>
+            <p className="confirm-subnote">
+              Данные древа и вложения останутся на месте. Вернуть участника можно будет только новым приглашением.
+            </p>
+          </div>
+        ),
+        confirmLabel: 'Удалить участника',
+        danger: true,
+        onConfirm: () => {
+          void (async () => {
+            try {
+              const res = await api.removeMember(roomId, member.id);
+              if (activeRoomIdRef.current === roomId) mergeRoomMeta(res.room);
+              pushToast(`Участник ${member.displayName} удалён из комнаты`, 'info');
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Не удалось удалить участника', 'error');
             }
           })();
         },
@@ -1563,6 +1636,7 @@ export default function App() {
           onSwitchRoom={(id) => void handleSelectRoom(id)}
           onRoomCreated={(room) => void handleRoomCreated(room)}
           onRoomUpdated={handleRoomUpdated}
+          onRemoveMember={(member) => handleRemoveMember(activeRoom.id, member)}
           onLogout={() => void handleLogout()}
           onToast={pushToast}
         />

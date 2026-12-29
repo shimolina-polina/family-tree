@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { createEmptyTree } from '../data/demo';
-import { api, InviteRole, RoomState, RoomSummary, ServerUser } from '../utils/api';
+import { api, InviteRole, RoomMember, RoomState, RoomSummary, ServerUser } from '../utils/api';
 import { colorForId } from '../types';
 import { initialsOf } from '../utils/relationships';
 import { ModalShell } from './ModalShell';
@@ -24,6 +24,7 @@ interface RoomModalProps {
   onSwitchRoom: (roomId: string) => void;
   onRoomCreated: (room: RoomState) => void;
   onRoomUpdated: (room: RoomState) => void;
+  onRemoveMember: (member: RoomMember) => void;
   onLogout: () => void;
   onToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -67,6 +68,7 @@ export function RoomModal({
   onSwitchRoom,
   onRoomCreated,
   onRoomUpdated,
+  onRemoveMember,
   onLogout,
   onToast,
 }: RoomModalProps) {
@@ -238,18 +240,29 @@ export function RoomModal({
               )}
               {member.provider === 'yandex' && <span className="room-badge">Яндекс ID</span>}
               {isOwner && member.id !== user.id && (
-                <select
-                  className="input input-sm room-role-select"
-                  value={member.role === 'viewer' ? 'viewer' : member.role === 'textEditor' ? 'textEditor' : 'editor'}
-                  disabled={busy === `role:${member.id}`}
-                  onChange={(e) => void handleRoleChange(member.id, e.target.value as InviteRole)}
-                  aria-label={`Роль участника ${member.displayName}`}
-                  title="Изменить права участника"
-                >
-                  <option value="editor">Полное редактирование</option>
-                  <option value="textEditor">Правка сведений</option>
-                  <option value="viewer">Только чтение</option>
-                </select>
+                <>
+                  <select
+                    className="input input-sm room-role-select"
+                    value={member.role === 'viewer' ? 'viewer' : member.role === 'textEditor' ? 'textEditor' : 'editor'}
+                    disabled={busy === `role:${member.id}`}
+                    onChange={(e) => void handleRoleChange(member.id, e.target.value as InviteRole)}
+                    aria-label={`Роль участника ${member.displayName}`}
+                    title="Изменить права участника"
+                  >
+                    <option value="editor">Полное редактирование</option>
+                    <option value="textEditor">Правка сведений</option>
+                    <option value="viewer">Только чтение</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="icon-btn tiny danger-ghost room-member-remove"
+                    onClick={() => onRemoveMember(member)}
+                    title="Удалить участника из комнаты"
+                    aria-label={`Удалить участника ${member.displayName}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </>
               )}
             </div>
           ))}
