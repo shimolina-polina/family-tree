@@ -500,7 +500,10 @@ export function buildTreeSVG(tree: FamilyTreeData, layout: TreeLayout): string {
 
   // Spouse connectors (with hearts) and co-parent strips (plain lines)
   layout.spouseConnectors.forEach((sc) => {
-    const linePath = horizontalConnectorPath(sc.x1, sc.x2, sc.y, sc.bridges);
+    const linePath = sc.arcLift
+      ? `M ${sc.x1} ${sc.y} Q ${sc.midX} ${sc.y - sc.arcLift * 2} ${sc.x2} ${sc.y}`
+      : horizontalConnectorPath(sc.x1, sc.x2, sc.y, sc.bridges);
+    const heartY = sc.arcLift ? sc.y - sc.arcLift : sc.y;
     if (sc.kind === 'coparent') {
       parts.push(
         `<path d="${linePath}" fill="none" stroke="#9BAEA2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
@@ -510,8 +513,8 @@ export function buildTreeSVG(tree: FamilyTreeData, layout: TreeLayout): string {
     parts.push(
       `<path d="${linePath}" fill="none" stroke="#C98C70" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
     );
-    parts.push(`<circle cx="${sc.midX}" cy="${sc.y}" r="10" fill="#F7ECE4" stroke="#E8CDBD" stroke-width="1"/>`);
-    parts.push(`<path d="${heartSvgPath(sc.midX, sc.y, 5.2)}" fill="#C26A4A"/>`);
+    parts.push(`<circle cx="${sc.midX}" cy="${heartY}" r="10" fill="#F7ECE4" stroke="#E8CDBD" stroke-width="1"/>`);
+    parts.push(`<path d="${heartSvgPath(sc.midX, heartY, 5.2)}" fill="#C26A4A"/>`);
   });
 
   // Cards

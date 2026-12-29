@@ -49,6 +49,8 @@ export interface SpouseConnector {
   midX: number;
   kind: 'spouse' | 'coparent';
   bridges?: number[];
+  /** Non-adjacent partners in a multi-spouse unit are connected by an arc above the cards. */
+  arcLift?: number;
 }
 
 export const CORNER_RADIUS = 14;
@@ -362,6 +364,7 @@ function applyConnectorBridges(familyConnectors: FamilyConnector[], spouseConnec
   });
 
   spouseConnectors.forEach((sc) => {
+    if (sc.arcLift) return;
     const xs = crossingsFor(sc.x1, sc.x2, sc.y, `sc:${sc.id}`);
     if (xs.length) sc.bridges = xs;
     else delete sc.bridges;
@@ -459,27 +462,29 @@ export function computeTreeLayout(
         return reverseTies ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id);
       });
 
-      // Keep direct partners adjacent inside larger units (e.g. a new spouse and an ex-spouse).
+      // In multi-partner units keep the common person in the middle, put partners with
+      // the most shared children right next to them, and balance the rest left/right.
       const orderedGroup: string[] = [];
       if (baseSorted.length > 2) {
         const remaining = [...baseSorted];
         const degreeInGroup = (id: string) => group.filter((other) => partnerIdsOf.get(id)?.has(other)).length;
         remaining.sort((a, b) => degreeInGroup(b) - degreeInGroup(a));
-        orderedGroup.push(remaining.shift()!);
-        while (remaining.length) {
-          const left = orderedGroup[0];
-          const right = orderedGroup[orderedGroup.length - 1];
-          const connectsLeft = (id: string) => Boolean(partnerIdsOf.get(id)?.has(left));
-          const connectsRight = (id: string) => Boolean(partnerIdsOf.get(id)?.has(right));
-          const idx = remaining.findIndex((id) => connectsLeft(id) || connectsRight(id));
-          if (idx >= 0) {
-            const [next] = remaining.splice(idx, 1);
-            if (connectsLeft(next)) orderedGroup.unshift(next);
-            else orderedGroup.push(next);
-          } else {
-            orderedGroup.push(remaining.shift()!);
-          }
-        }
+        const mainId = remaining.shift()!;
+        const sharedChildren = (otherId: string) =>
+          tree.people.reduce(
+            (count, child) =>
+              child.parents.includes(mainId) && child.parents.includes(otherId) ? count + 1 : count,
+            0,
+          );
+        remaining.sort((a, b) => sharedChildren(b) - sharedChildren(a));
+        const leftPartners: string[] = [];
+        const rightPartners: string[] = [];
+        remaining.forEach((partnerId, idx) => {
+          if (leftPartners.length <= rightPartners.length) leftPartners.unshift(partnerId);
+          else rightPartners.push(partnerId);
+          void idx;
+        });
+        orderedGroup.push(...leftPartners, mainId, ...rightPartners);
       } else {
         orderedGroup.push(...baseSorted);
       }
@@ -910,7 +915,23 @@ export function computeTreeLayout(
 
     if (!parentPositions.length || !targets.length) return;
 
-    const anchorX = parentPositions.reduce((sum, p) => sum + p.x + CARD_W / 2, 0) / parentPositions.length;
+    let anchorX = parentPositions.reduce((sum, p) => sum + p.x + CARD_W / 2, 0) / parentPositions.length;
+    // If two parents are not next to each other inside a multi-spouse unit (another card sits
+    // between them), attach the family stem to the parent closer to the unit center instead of
+    // averaging across the unrelated card in between.
+    if (parentIds.length === 2 && parentPositions.length === 2) {
+      const parentUnitId = unitOfPerson.get(parentIds[0]);
+      const parentUnit = parentUnitId ? unitById.get(parentUnitId) : undefined;
+      if (parentUnit && parentUnitId === unitOfPerson.get(parentIds[1])) {
+        const slotA = parentUnit.memberIds.indexOf(parentIds[0]);
+        const slotB = parentUnit.memberIds.indexOf(parentIds[1]);
+        if (slotA >= 0 && slotB >= 0 && Math.abs(slotA - slotB) > 1) {
+          const unitCenter = (parentUnit.memberIds.length - 1) / 2;
+          const pick = Math.abs(slotA - unitCenter) <= Math.abs(slotB - unitCenter) ? 0 : 1;
+          anchorX = parentPositions[pick].x + CARD_W / 2;
+        }
+      }
+    }
     const anchorY = Math.max(...parentPositions.map((p) => p.y + CARD_H));
     const minChildY = Math.min(...targets.map((t) => t.y));
     const busY = anchorY + Math.max(28, (minChildY - anchorY) * 0.46);
@@ -933,28 +954,47 @@ export function computeTreeLayout(
   const spouseConnectors: SpouseConnector[] = [];
   unitsInGen.forEach((list) => {
     list.forEach((u) => {
-      for (let i = 0; i < u.memberIds.length - 1; i += 1) {
-        const a = positions.get(u.memberIds[i]);
-        const b = positions.get(u.memberIds[i + 1]);
-        if (!a || !b) continue;
-        const pA = byId.get(a.id);
-        const pB = byId.get(b.id);
-        const areSpouses = Boolean(pA?.spouses.includes(b.id) || pB?.spouses.includes(a.id));
-        const areCoParents = coParentPairs.has(pairKey(a.id, b.id));
-        if (!areSpouses && !areCoParents) continue;
-        const kind: SpouseConnector['kind'] = areSpouses ? 'spouse' : 'coparent';
-        const x1 = a.x + CARD_W;
-        const x2 = b.x;
-        spouseConnectors.push({
-          id: `${kind === 'spouse' ? 'sp' : 'cp'}-${a.id}-${b.id}`,
-          fromId: a.id,
-          toId: b.id,
-          x1,
-          x2,
-          y: a.y + CARD_H * 0.42,
-          midX: (x1 + x2) / 2,
-          kind,
-        });
+      for (let i = 0; i < u.memberIds.length; i += 1) {
+        for (let j = i + 1; j < u.memberIds.length; j += 1) {
+          const a = positions.get(u.memberIds[i]);
+          const b = positions.get(u.memberIds[j]);
+          if (!a || !b) continue;
+          const pA = byId.get(a.id);
+          const pB = byId.get(b.id);
+          const areSpouses = Boolean(pA?.spouses.includes(b.id) || pB?.spouses.includes(a.id));
+          const areCoParents = coParentPairs.has(pairKey(a.id, b.id));
+          if (!areSpouses && !areCoParents) continue;
+          const kind: SpouseConnector['kind'] = areSpouses ? 'spouse' : 'coparent';
+          if (j === i + 1) {
+            const x1 = a.x + CARD_W;
+            const x2 = b.x;
+            spouseConnectors.push({
+              id: `${kind === 'spouse' ? 'sp' : 'cp'}-${a.id}-${b.id}`,
+              fromId: a.id,
+              toId: b.id,
+              x1,
+              x2,
+              y: a.y + CARD_H * 0.42,
+              midX: (x1 + x2) / 2,
+              kind,
+            });
+          } else {
+            // Partners separated by other cards: draw an arc above the cards so the link stays visible.
+            const x1 = a.x + CARD_W / 2;
+            const x2 = b.x + CARD_W / 2;
+            spouseConnectors.push({
+              id: `${kind === 'spouse' ? 'sp' : 'cp'}-${a.id}-${b.id}`,
+              fromId: a.id,
+              toId: b.id,
+              x1,
+              x2,
+              y: a.y,
+              midX: (x1 + x2) / 2,
+              kind,
+              arcLift: 26 + Math.max(0, j - i - 2) * 9,
+            });
+          }
+        }
       }
     });
   });

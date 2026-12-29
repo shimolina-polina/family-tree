@@ -494,10 +494,14 @@ export function TreeCanvas({
                 const isSpouse = sc.kind === 'spouse';
                 const active = selectedId === sc.fromId || selectedId === sc.toId;
                 const faded = lineageIds ? !lineageIds.has(sc.fromId) && !lineageIds.has(sc.toId) : false;
+                const heartY = sc.arcLift ? sc.y - sc.arcLift : sc.y;
+                const connectorD = sc.arcLift
+                  ? `M ${sc.x1.toFixed(1)} ${sc.y.toFixed(1)} Q ${sc.midX.toFixed(1)} ${(sc.y - sc.arcLift * 2).toFixed(1)} ${sc.x2.toFixed(1)} ${sc.y.toFixed(1)}`
+                  : horizontalConnectorPath(sc.x1, sc.x2, sc.y, sc.bridges);
                 return (
                   <g key={sc.id} opacity={faded ? 0.16 : 1}>
                     <path
-                      d={horizontalConnectorPath(sc.x1, sc.x2, sc.y, sc.bridges)}
+                      d={connectorD}
                       fill="none"
                       stroke={isSpouse ? (active ? '#B95B3C' : '#CE8D72') : active ? '#3F6B5A' : '#9BAEA2'}
                       strokeWidth={active ? 2.6 : 2}
@@ -506,8 +510,8 @@ export function TreeCanvas({
                     />
                     {isSpouse && (
                       <>
-                        <circle cx={sc.midX} cy={sc.y} r={10.5} fill="#F8ECE4" stroke="#E9CDBD" strokeWidth={1} />
-                        <path d={heartPathSvg(sc.midX, sc.y, 5.2)} fill="#C26A4A" />
+                        <circle cx={sc.midX} cy={heartY} r={10.5} fill="#F8ECE4" stroke="#E9CDBD" strokeWidth={1} />
+                        <path d={heartPathSvg(sc.midX, heartY, 5.2)} fill="#C26A4A" />
                       </>
                     )}
                   </g>
